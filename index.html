@@ -497,23 +497,44 @@
   </section>
 
   <!-- =========================================================
-       TACTICAL MANUAL MODAL (説明書)
+       VISUAL TRIGGER PICKER MODAL (カテゴリ別武器選択)
+       ========================================================= -->
+  <section id="trigger-picker-modal" class="screen-overlay hidden" aria-modal="true" role="dialog">
+    <div class="picker-shell">
+      <header class="picker-header">
+        <div>
+          <div class="brand-tag">TRIGGER ARMORY // 18 TRIGGERS AVAILABLE</div>
+          <h2 id="trigger-picker-title">トリガーを選択</h2>
+        </div>
+        <div class="picker-header-actions">
+          <button type="button" id="btn-picker-clear" class="btn-secondary picker-clear-btn">未装備にする</button>
+          <button type="button" id="btn-picker-close" class="btn-close-manual" aria-label="閉じる">✕ 閉じる</button>
+        </div>
+      </header>
+
+      <nav id="trigger-picker-tabs" class="picker-tabs"></nav>
+      <div id="trigger-picker-grid" class="picker-grid"></div>
+    </div>
+  </section>
+
+  <!-- =========================================================
+       TACTICAL MANUAL MODAL (説明書 v2.0)
        ========================================================= -->
   <section id="manual-modal" class="screen-overlay hidden" aria-modal="true" role="dialog">
     <div class="manual-shell">
       <header class="manual-header">
         <div>
-          <div class="brand-tag">BORDER DEFENSE AGENCY // FIELD MANUAL</div>
+          <div class="brand-tag">BORDER DEFENSE AGENCY // FIELD MANUAL v2.0</div>
           <h2>BORDER TRIGGER 説明書</h2>
         </div>
         <button type="button" id="btn-close-manual" class="btn-close-manual" aria-label="閉じる">✕ 閉じる</button>
       </header>
 
       <nav class="manual-tabs" id="manual-tabs">
-        <button type="button" class="manual-tab active" data-tab="controls">01. 操作方法</button>
-        <button type="button" class="manual-tab" data-tab="triggers">02. 全12種トリガー解説</button>
-        <button type="button" class="manual-tab" data-tab="rules">03. ルール・ステータス</button>
-        <button type="button" class="manual-tab" data-tab="tips">04. 攻略のコツ</button>
+        <button type="button" class="manual-tab active" data-tab="controls">01. 操作方法（PC・スマホ）</button>
+        <button type="button" class="manual-tab" data-tab="triggers">02. 全18種トリガー解説</button>
+        <button type="button" class="manual-tab" data-tab="rules">03. ルール・B級ランク戦・天候</button>
+        <button type="button" class="manual-tab" data-tab="tips">04. オンラインPvP・攻略</button>
       </nav>
 
       <div class="manual-body">
@@ -521,134 +542,201 @@
         <div class="manual-pane active" data-pane="controls">
           <div class="manual-grid-2">
             <div class="manual-card">
-              <h3>移動・カメラ操作</h3>
+              <h3>PC：移動・カメラ・メニュー</h3>
               <ul class="manual-list">
                 <li><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd>：前後左右へ移動</li>
-                <li><kbd>Space</kbd>：ジャンプ（段差・屋上への移動に活用）</li>
+                <li><kbd>Space</kbd>：ジャンプ（段差・屋上・エスクードの上へ登る）</li>
                 <li><kbd>Shift</kbd>：高速ステップ（入力方向へ素早く回避ダッシュ）</li>
                 <li><kbd>マウス移動</kbd>：カメラ視点・照準操作（画面クリックで視点ロック）</li>
-                <li><kbd>ESC</kbd> / <kbd>P</kbd>：一時停止・マウス感度調整・編成へ戻る</li>
+                <li><kbd>ESC</kbd> / <kbd>P</kbd>：一時停止・感度・グラフィック品質・タッチUI切替</li>
               </ul>
             </div>
             <div class="manual-card">
-              <h3>トリガー使用・切替操作</h3>
+              <h3>PC：トリガー使用・切替操作</h3>
               <ul class="manual-list">
                 <li><kbd>左クリック</kbd>：<strong>MAIN（右手）</strong>のトリガーを使用</li>
                 <li><kbd>右クリック</kbd>：<strong>SUB（左手）</strong>のトリガーを使用</li>
                 <li><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd>：MAINスロットを直接切替</li>
-                <li><kbd>Q</kbd> / <kbd>E</kbd>・<kbd>ホイール</kbd>：SUBスロットを順送り切替</li>
-                <li><kbd>Z</kbd> <kbd>X</kbd> <kbd>C</kbd> <kbd>V</kbd>：SUBスロットを直接切替</li>
-                <li><kbd>F</kbd> / <kbd>中クリック</kbd>：モード切替（集中シールド ⇔ 広範囲 / 連射 ⇔ 一斉発射）</li>
+                <li><kbd>Q</kbd> / <kbd>E</kbd>・<kbd>ホイール</kbd>・<kbd>Z X C V</kbd>：SUBスロットを切替</li>
+                <li><kbd>F</kbd> / <kbd>中クリック</kbd>：モード切替（集中シールド / バイパー3軌道 / 連射・斉射 / スコープ / レイガスト変形）</li>
               </ul>
             </div>
           </div>
+          <div class="manual-card">
+            <h3>📱 スマホ・タブレット：タッチ操作ガイド（自動検出・横持ち推奨）</h3>
+            <ul class="manual-list">
+              <li><strong>左バーチャルスティック</strong>：360°アナログ移動</li>
+              <li><strong>画面右半分をドラッグ</strong>：TPS視点カメラ＆照準操作（Pointer Lock不要）</li>
+              <li><strong>MAIN / SUB ボタン</strong>：タップで攻撃・発動、<strong>長押し</strong>でチャージ斬撃・斉射・シールド展開</li>
+              <li><strong>JUMP / STEP / MODE ボタン</strong>：跳躍・回避ステップ・モード切替（F相当）</li>
+              <li><strong>下部 MAIN / SUB スロット</strong>：使いたいトリガーを<strong>直接タップ</strong>で即切替、左上 <kbd>⏸ MENU</kbd> で設定・退出</li>
+            </ul>
+          </div>
           <div class="manual-note">
-            <strong>ポイント：</strong>近接武器（弧月・スコーピオン）は「短押し」で素早い連続斬撃、「長押しして離す」と高威力チャージ斬撃になります。シールドはボタンを<strong>押し続けている間</strong>正面に展開されます。
+            <strong>ポイント：</strong>近接武器（弧月・スコーピオン・レイガスト）は「短押し」で連撃、「長押し解放」で強斬撃になります。シールド／レイガスト盾はボタンを<strong>押し続けている間</strong>正面に展開されます。
           </div>
         </div>
 
-        <!-- Tab 2: Triggers -->
+        <!-- Tab 2: All 18 Triggers -->
         <div class="manual-pane" data-pane="triggers">
+          <div class="manual-section-heading">⚔ アタッカー（近接・攻防変形・専用拡張）</div>
           <div class="manual-trigger-grid">
             <div class="manual-card">
-              <h3>弧月 <span class="tag-cyan">ATTACKER / 近接</span></h3>
-              <p>高威力・長リーチの標準刀型ブレード。短押しで連撃、長押し解放で旋空風の広範囲高威力斬撃を放ちます。破壊可能な壁も素早く割れます。</p>
+              <h3>弧月 <span class="tag-cyan">ATTACKER</span></h3>
+              <p>近接の基準となる刀型ブレード（威力31/強54・消費0ENG）。リーチと威力が安定しており、振り終わり硬直を管理しつつ戦う王道近接。</p>
             </div>
             <div class="manual-card">
-              <h3>スコーピオン <span class="tag-emerald">ATTACKER / 軽量近接</span></h3>
-              <p>攻撃速度が非常に速い軽量ブレード。起動しているだけで<strong>移動速度+12%</strong>。トリオン量が高いほどリーチと連撃速度が微増します。</p>
+              <h3>旋空 <span class="tag-cyan">KOGETSU+</span></h3>
+              <p>反対の手に<strong>弧月</strong>起動時のみ発動可能な切り札。14.5mの広範囲一閃を放ち壁も真っ二つ（消費26ENG・CD5.0秒）。</p>
             </div>
             <div class="manual-card">
-              <h3>アステロイド <span class="tag-cyan">SHOOTER / 通常弾</span></h3>
-              <p>光のキューブ弾を放つ基本射撃。<kbd>F</kbd>キーで<strong>分割連射（押しっぱなし連射）</strong>と<strong>一斉発射（長押し生成→離して斉射）</strong>を切替可能です。</p>
+              <h3>スコーピオン <span class="tag-emerald">ATTACKER</span></h3>
+              <p>軽量・超高速連撃ブレード（威力16/CD0.29s）。起動中は<strong>機動力+10%</strong>。手数を当て切ることで弧月並みの高DPSを発揮。</p>
             </div>
             <div class="manual-card">
-              <h3>ハウンド <span class="tag-amber">SHOOTER / 追尾弾</span></h3>
-              <p>照準付近の敵を自動ロックオンし、軌道を変えて追尾するキューブ弾。敵が動いても当てやすく、技術ステータスが高いほど誘導精度が上がります。</p>
+              <h3>レイガスト <span class="tag-cyan">ATTACK/DEF</span></h3>
+              <p><kbd>F</kbd>で<strong>ブレード</strong>⇔<strong>超高耐久物理盾（被ダメ0.40x）</strong>に変形。火力は控えめだが正面からの打ち合いに圧倒的な硬さを誇る。</p>
             </div>
             <div class="manual-card">
-              <h3>シールド <span class="tag-cyan">DEFENSE / 防御</span></h3>
-              <p>メイン・サブ両方に装備可能。押し続けで正面攻撃を防御。<kbd>F</kbd>キーで広角を守る<strong>広範囲</strong>と、ほぼ完全にダメージを防ぐ高耐久の<strong>集中シールド</strong>を切替できます。</p>
+              <h3>スラスター <span class="tag-cyan">RAYGUST+</span></h3>
+              <p>反対の手に<strong>レイガスト</strong>起動時のみ発動可能。青白いジェット噴射で超高速突進・離脱する（消費22ENG・CD3.2秒・終了時硬直あり）。</p>
+            </div>
+          </div>
+
+          <div class="manual-section-heading">🔷 シューター（弾幕・追尾・爆破・変化弾）</div>
+          <div class="manual-trigger-grid">
+            <div class="manual-card">
+              <h3>アステロイド <span class="tag-cyan">SHOOTER</span></h3>
+              <p>最速弾速52m/s＆省エネ（連射2ENG）の基準通常弾。誘導はないためエイムと偏差撃ちが活き、中距離で最も安定して高DPSを出せる。</p>
+            </div>
+            <div class="manual-card">
+              <h3>ハウンド <span class="tag-amber">SHOOTER</span></h3>
+              <p>ロックオン対象へ曲線追尾する誘導弾。弾速は28m/sと遅く威力も控えめだが、ステップや跳躍で動く高機動敵への追い打ちに優秀。</p>
+            </div>
+            <div class="manual-card">
+              <h3>メテオラ <span class="tag-red">SHOOTER</span></h3>
+              <p>爆風半径5m＆<strong>シールド削り1.45倍・壁破壊2.4倍</strong>の炸裂弾。弾速最遅＆重消費（12/22ENG）で、<strong>至近距離起爆は自爆ダメージ</strong>の危険あり。</p>
+            </div>
+            <div class="manual-card">
+              <h3>バイパー <span class="tag-emerald">NEW / SHOOTER</span></h3>
+              <p><kbd>F</kbd>で<strong>右カーブ / 左カーブ / 上空曲射</strong>を切替できる変化弾！遮蔽物や正面シールドの死角へ回り込んで当てられる（短押し2連・長押し斉射）。</p>
+            </div>
+          </div>
+
+          <div class="manual-section-heading">🎯 スナイパー（3種の狙撃トリガー）</div>
+          <div class="manual-trigger-grid">
+            <div class="manual-card">
+              <h3>アイビス <span class="tag-red">SNIPER / 重狙撃</span></h3>
+              <p>単発威力78・シールド貫通+32%・2.4倍スコープの最強火力砲。最大消費28ENG・CD2.85秒、非スコープ近距離（10m未満）は大きく弱体化。</p>
+            </div>
+            <div class="manual-card">
+              <h3>ライトニング <span class="tag-cyan">NEW / 速射狙撃</span></h3>
+              <p>CD0.95秒・省エネ10ENG・1.8倍スコープの軽量速射スナイパー。威力36と控えめだが機動戦や援護射撃で圧倒的な取り回しを誇る。</p>
+            </div>
+            <div class="manual-card">
+              <h3>イーグレット <span class="tag-amber">NEW / 長射程</span></h3>
+              <p><strong>最長射程150m・2.8倍スコープ</strong>を備える王道バランス型（威力56・貫通+22%・18ENG・CD1.75秒）。遠距離制圧の要。</p>
+            </div>
+          </div>
+
+          <div class="manual-section-heading">🛡 防御・障壁・ステルス・罠・立体機動</div>
+          <div class="manual-trigger-grid">
+            <div class="manual-card">
+              <h3>シールド <span class="tag-cyan">DEFENSE</span></h3>
+              <p><kbd>F</kbd>で広角だが脆い<strong>広範囲</strong>と、狭角だが超硬い<strong>集中シールド</strong>を切替。耐久0で破壊されると<strong>3.5秒間再展開不可</strong>。</p>
+            </div>
+            <div class="manual-card">
+              <h3>エスクード <span class="tag-cyan">NEW / 物理盾壁</span></h3>
+              <p>前方地面から耐久180の物理遮蔽壁（最大2枚・18秒持続・18ENG）がせり上がる！弾と視線を完全遮断し、上に乗って足場にも可能。</p>
             </div>
             <div class="manual-card">
               <h3>バッグワーム <span class="tag-purple">OPTION / ステルス</span></h3>
-              <p>スロットで選択している間自動で稼働し、<strong>敵のレーダーとAI索敵から自分の位置を消去</strong>します（目視は可能）。起動中は毎秒わずかにトリオンを消費します。</p>
+              <p>選択中自動で稼働し、敵レーダー＆AI索敵から位置を消去（目視は可能）。維持コスト毎秒6.5ENG消費、他トリガーと併用OK。</p>
             </div>
             <div class="manual-card">
-              <h3>グラスホッパー <span class="tag-emerald">OPTION / 立体機動</span></h3>
-              <p>光の足場を生成して、地上・空中問わず入力方向＋上方へ高速跳躍します。屋上への急襲や攻撃回避に抜群の機動力を発揮します。</p>
+              <h3>カメレオン <span class="tag-purple">NEW / 完全迷彩</span></h3>
+              <p>押下で<strong>敵からの目視もほぼ完全透明（約5%）</strong>＆レーダー完全消失！原作準拠で<strong>起動中は他トリガー一切使用不可</strong>（維持8.5ENG/s）。</p>
             </div>
             <div class="manual-card">
-              <h3>メテオラ <span class="tag-amber">SHOOTER / 炸裂弾</span></h3>
-              <p>着弾点で爆発し周囲に範囲ダメージを与える炸裂キューブ弾。破壊可能な遮蔽物を一撃で吹き飛ばせます。<kbd>F</kbd>で単発高威力⇔拡散爆撃を切替可能。</p>
+              <h3>スパイダー <span class="tag-purple">NEW / ワイヤー陣</span></h3>
+              <p>半径4.6mの立体ワイヤー陣（最大3箇所・20秒・14ENG）を展開。侵入した<strong>敵の移動速度-42%</strong>、<strong>味方は+15%加速</strong>の玉狛戦法！</p>
             </div>
             <div class="manual-card">
-              <h3>旋空 <span class="tag-cyan">OPTION / 弧月専用</span></h3>
-              <p>反対の手に<strong>弧月</strong>を同時起動しているときだけ発動可能。刀身を瞬間的に15m超へ伸長させ、遠距離の敵と遮蔽物をまとめて一閃します！</p>
-            </div>
-            <div class="manual-card">
-              <h3>アイビス <span class="tag-red">SNIPER / 重狙撃</span></h3>
-              <p>最高威力の狙撃ビームで敵とシールドを大きく貫通。<kbd>F</kbd>キー/中クリックで<strong>2.4倍光学スコープ</strong>を展開し、遠距離から精密狙撃できます。</p>
-            </div>
-            <div class="manual-card">
-              <h3>レイガスト <span class="tag-cyan">HYBRID / 変形攻防</span></h3>
-              <p><kbd>F</kbd>キーで<strong>ブレード</strong>⇔<strong>高耐久シールド</strong>を瞬時に変形切替できる攻防一体トリガー。反対の手に「スラスター」を同時起動すると超高速ジェット突進が可能になります。</p>
-            </div>
-            <div class="manual-card">
-              <h3>スラスター <span class="tag-cyan">OPTION / レイガスト専用</span></h3>
-              <p>旋空と同じ専用オプション枠！反対の手に<strong>レイガスト</strong>を同時起動中のみ発動可能。青白いジェット噴射炎と残像を引きながら超高速突進・高速バックステップを行います。</p>
+              <h3>グラスホッパー <span class="tag-emerald">MOBILITY</span></h3>
+              <p>光の六角足場で地上・空中問わず高速立体跳躍。<strong>最大2スタック（3秒で1回復）</strong>・消費10ENG。屋上確保や爆風回避に大活躍。</p>
             </div>
           </div>
         </div>
 
-        <!-- Tab 3: Rules & Stats -->
+        <!-- Tab 3: Rules, Rank War, Maps & Weather -->
         <div class="manual-pane" data-pane="rules">
           <div class="manual-grid-2">
             <div class="manual-card">
-              <h3>同時起動ルール &amp; フルアタック</h3>
+              <h3>同時起動・エネルギー・ベイルアウト</h3>
               <ul class="manual-list">
-                <li><strong>同時起動は最大2枠：</strong>MAINから1つ、SUBから1つだけ同時に起動できます。</li>
-                <li><strong>フルアタック：</strong>MAINとSUBの両方に攻撃トリガーをセットすると左・右クリックで同時攻撃が可能！ただし防御（シールド）枠を使えないためハイリスク・ハイリターンです。</li>
-                <li><strong>切替硬直：</strong>スロット切替直後は一瞬だけ硬直が発生します（技術ステータスで短縮）。</li>
+                <li><strong>同時起動は最大2枠：</strong>MAINから1つ＋SUBから1つ。両手攻撃でフルアタック可能（シールド併用不可）。</li>
+                <li><strong>ENG（トリガーエネルギー）：</strong>射撃・大技・ステルスはENGを消費し、枯渇時は使用不可。HPとは分離管理されます。</li>
+                <li><strong>トリオン漏出＆ベイルアウト：</strong>HP30%以下で移動速度低下＆粒子漏出。HP0で光の柱となり緊急脱出します。</li>
               </ul>
             </div>
             <div class="manual-card">
-              <h3>トリオン体・ベイルアウト・レーダー</h3>
+              <h3>🏆 B級ランク戦（3部隊・4部隊バトルロイヤル）</h3>
               <ul class="manual-list">
-                <li><strong>トリオン漏出：</strong>残りHPが30%以下になると移動速度が低下し、体からトリオン粒子が漏出します。</li>
-                <li><strong>ベイルアウト：</strong>トリオン残量が0になると光の柱となって緊急脱出。相手チームの全機をベイルアウトさせると勝利です。</li>
-                <li><strong>レーダー索敵：</strong>距離65m以内で視線が通る敵のみ映ります。壁裏やバッグワーム起動中の敵は映りません。</li>
+                <li><strong>三つ巴・四つ巴乱戦：</strong>青（自部隊）・赤・橙・紫の3〜4部隊が同時に激突！</li>
+                <li><strong>ポイント制ルール：</strong>敵機を撃破すると <strong>+1pt</strong>、最後まで生き残った部隊に <strong>生存ボーナス +2pt</strong>。</li>
+                <li><strong>勝敗決定：</strong>残り1部隊で試合終了し、<strong>総獲得ポイント最多の部隊が1位（VICTORY）</strong>となります！</li>
+              </ul>
+            </div>
+          </div>
+          <div class="manual-grid-2">
+            <div class="manual-card">
+              <h3>🗺 全4バトルステージ</h3>
+              <ul class="manual-list">
+                <li><strong>ボーダー訓練室：</strong>高視認性のサイバー空間。純粋なエイムと間合い勝負に最適。</li>
+                <li><strong>市街地（三門市風）：</strong>ビル屋上・階段・破壊可能な塀が並ぶ立体戦場。</li>
+                <li><strong>ショッピングモール（NEW）：</strong>吹き抜け2階回廊と柱が密集する屋内多層戦場。</li>
+                <li><strong>三門市・河川敷＆大橋（NEW）：</strong>開けた川原と巨大な大橋（上層狙撃＆橋下近接）の遠近複合マップ。</li>
+              </ul>
+            </div>
+            <div class="manual-card">
+              <h3>🌫 天候・視界ギミック（3種）</h3>
+              <ul class="manual-list">
+                <li><strong>通常視界（CLEAR）：</strong>標準のライティングと視界距離。</li>
+                <li><strong>濃霧（DENSE FOG）：</strong>深い霧で遠距離が見えにくくなり、中近距離戦や索敵が白熱。</li>
+                <li><strong>停電（BLACKOUT）：</strong>真っ暗闇の中でトリオン光・バイザー・弾道だけが浮かぶスリル満点の夜間戦！</li>
               </ul>
             </div>
           </div>
           <div class="manual-card">
             <h3>ステータス割り振り（合計20pt）</h3>
             <div class="manual-stats-row">
-              <div><strong>トリオン量</strong>：最大HP・シールド耐久・シューター弾数/リロード速度</div>
+              <div><strong>トリオン量</strong>：最大HP・最大ENG＆回復・シールド耐久・弾数/装填速度</div>
               <div><strong>攻撃力</strong>：斬撃＆弾丸ダメージ・シールド貫通力</div>
-              <div><strong>機動力</strong>：移動速度・ジャンプ力・高速ステップのクールダウン短縮</div>
-              <div><strong>技術・操作精度</strong>：トリガー切替硬直短縮・集弾性・ハウンド誘導精度</div>
+              <div><strong>機動力</strong>：移動速度・ジャンプ力・ステップ速度＆CD短縮</div>
+              <div><strong>技術・操作精度</strong>：トリガー切替硬直短縮・集弾性・ハウンド追尾精度</div>
             </div>
           </div>
         </div>
 
-        <!-- Tab 4: Tips -->
+        <!-- Tab 4: Online PvP & Tips -->
         <div class="manual-pane" data-pane="tips">
           <div class="manual-grid-2">
             <div class="manual-card">
-              <h3>まずはコレ！初心者おすすめ構成</h3>
+              <h3>🌐 オンラインPvP対戦の遊び方</h3>
               <ul class="manual-list">
-                <li><strong>AI難易度を「EASY（初級）」に：</strong>まずは操作と距離感に慣れるのが一番です。</li>
-                <li><strong>右手にアステロイド / ハウンド、左手にシールド：</strong>左クリックで攻撃しつつ、敵が撃ってきたら右クリック押しっぱなしでシールドを張るだけで生存率が劇的に上がります。</li>
-                <li><strong>ハウンドを活用：</strong>エイムが難しいときはハウンドで黄色いロックオン菱形が出るのを待ってから撃つと高確率で命中します。</li>
+                <li><strong>合言葉（ルームID）対戦：</strong>「ONLINE PvP」タブで「部屋を作る」→ 4桁IDを友達に共有して「合言葉で参加」→ 全員READYで出撃！</li>
+                <li><strong>クイックマッチ：</strong>同じ形式の待機中プレイヤーと自動マッチング。</li>
+                <li><strong>AI自動補充：</strong>2vs2・3vs3・B級ランク戦（3/4部隊）は人が足りなくても空き枠をAIが自動補充してすぐ遊べます。</li>
+                <li><strong>ルーム内編成変更：</strong>ロビー画面のまま「ワンクリック切替」や「⚙ ステータス・武器を詳しく編集」で何度でも装備変更できます！</li>
               </ul>
             </div>
             <div class="manual-card">
-              <h3>実戦テクニック</h3>
+              <h3>🔥 実戦テクニック＆新トリガー活用法</h3>
               <ul class="manual-list">
-                <li><strong><kbd>Shift</kbd>ステップで回避：</strong>敵の斉射や近接の踏み込みに合わせて横ステップすると大きく被弾を減らせます。</li>
-                <li><strong>市街地の立体機動＆壁破壊：</strong>オレンジ枠の塀やバリケードは攻撃で破壊できます。階段から屋上を取ると射線が通り有利になります。</li>
-                <li><strong>マウス感度を調整：</strong>視点が速すぎる/遅すぎるときは戦闘中に<kbd>ESC</kbd>を押して感度スライダーを好みに調整できます。</li>
+                <li><strong>バイパーで盾裏を撃つ：</strong>敵がシールドを構えたら <kbd>F</kbd> で右/左カーブや上空曲射へ切替え、死角から貫通！</li>
+                <li><strong>エスクードの即席足場：</strong>壁として弾を防ぐだけでなく、ジャンプで上に乗ればどこでも高所ポジションを作れます。</li>
+                <li><strong>スパイダー陣地戦：</strong>ショッピングモールや橋脚下にワイヤーを張っておくと、突っ込んでくる近接敵を一気に鈍足化できます。</li>
+                <li><strong>停電×カメレオン：</strong>停電マップでカメレオンを起動すると完全な闇に溶け込み、背後からの奇襲が決まりやすくなります。</li>
               </ul>
             </div>
           </div>
