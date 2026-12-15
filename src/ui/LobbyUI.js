@@ -1,5 +1,5 @@
 import { MAP_LIST } from '../config/maps.js';
-import { RECOMMENDED_BUILDS, computeDerivedStats } from '../config/constants.js';
+import { RECOMMENDED_BUILDS, WEATHER_MODES, computeDerivedStats } from '../config/constants.js';
 import { getTriggerDef } from '../config/triggers.js';
 
 const CALLSIGN_KEY = 'border_trigger_callsign_v1';
@@ -44,11 +44,9 @@ export class LobbyUI {
     this.btnCopyCode = document.getElementById('btn-copy-room-code');
     this.elLobbyFormat = document.getElementById('lobby-format-badge');
     this.elLobbyMapSelect = document.getElementById('lobby-map-select');
-    this.elLobbyTeamA = document.getElementById('lobby-team-a');
-    this.elLobbyTeamB = document.getElementById('lobby-team-b');
+    this.elLobbyWeatherSelect = document.getElementById('lobby-weather-select');
+    this.elLobbyTeamsGrid = document.getElementById('lobby-teams-grid');
     this.elLobbyNotice = document.getElementById('lobby-notice');
-    this.btnJoinTeamA = document.getElementById('btn-join-team-a');
-    this.btnJoinTeamB = document.getElementById('btn-join-team-b');
     this.btnToggleReady = document.getElementById('btn-lobby-ready');
     this.btnStartMatch = document.getElementById('btn-lobby-start');
     this.btnLeaveRoom = document.getElementById('btn-lobby-leave');
@@ -146,6 +144,20 @@ export class LobbyUI {
       });
     }
 
+    // ロビー用天候・視界ギミック選択肢生成
+    if (this.elLobbyWeatherSelect) {
+      this.elLobbyWeatherSelect.innerHTML = '';
+      for (const w of WEATHER_MODES) {
+        const opt = document.createElement('option');
+        opt.value = w.id;
+        opt.textContent = w.name;
+        this.elLobbyWeatherSelect.appendChild(opt);
+      }
+      this.elLobbyWeatherSelect.addEventListener('change', () => {
+        this.net.setWeather(this.elLobbyWeatherSelect.value);
+      });
+    }
+
     // CPU戦 / オンラインPvP タブ切替
     this.tabBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -204,9 +216,6 @@ export class LobbyUI {
         if (this.btnCopyCode) this.btnCopyCode.textContent = 'コピー';
       }, 1400);
     });
-
-    this.btnJoinTeamA?.addEventListener('click', () => this.net.switchTeam('A'));
-    this.btnJoinTeamB?.addEventListener('click', () => this.net.switchTeam('B'));
 
     this.btnToggleReady?.addEventListener('click', () => {
       if (!this.room) return;
@@ -287,8 +296,9 @@ export class LobbyUI {
 
   _updateEditingBar() {
     if (!this.elLobbyEditingRoomText || !this.room) return;
+    const totalSlots = this.room.teamSize * (Array.isArray(this.room.teams) ? this.room.teams.length : 2);
     this.elLobbyEditingRoomText.textContent =
-      `ルーム [${this.room.roomId}] 待機中（${this.room.members.length}/${this.room.teamSize * 2}人）— ステータス・トリガーを自由に変更できます（自動同期）`;
+      `ルーム [${this.room.roomId}] 待機中（${this.room.members.length}/${totalSlots}人）— ステータス・トリガーを自由に変更できます（自動同期）`;
   }
 
   _renderOwnLoadoutPreview(overrideConfig = null) {
@@ -327,6 +337,7 @@ export class LobbyUI {
     return {
       name: this.getCallsign(),
       mapId: cfg.mapId,
+      weatherId: cfg.weatherId || 'clear',
       stats: cfg.stats,
       loadout: cfg.loadout,
     };
@@ -426,9 +437,12 @@ export class LobbyUI {
   }
 
   _renderLobby(room, notice) {
+    const teams = Array.isArray(room.teams) && room.teams.length > 0 ? room.teams : ['A', 'B'];
+    const totalSlots = room.teamSize * teams.length;
     if (this.elLobbyCode) this.elLobbyCode.textContent = room.roomId;
     if (this.elLobbyFormat) {
-      this.elLobbyFormat.textContent = `${room.format.toUpperCase()} (${room.members.length}/${room.teamSize * 2}人)`;
+      const fmtText = room.format === 'rank3' ? 'B級ランク3部隊' : room.format === 'rank4' ? 'B級ランク4部隊' : room.format.toUpperCase();
+      this.elLobbyFormat.textContent = `${fmtText} (${room.members.length}/${totalSlots}人)`;
     }
 
     const isHost = room.hostId === this.net.clientId;
@@ -436,37 +450,67 @@ export class LobbyUI {
       this.elLobbyMapSelect.value = room.mapId;
       this.elLobbyMapSelect.disabled = !isHost;
     }
+    if (this.elLobbyWeatherSelect) {
+      this.elLobbyWeatherSelect.value = room.weatherId || 'clear';
+      this.elLobbyWeatherSelect.disabled = !isHost;
+    }
 
-    const renderTeam = (container, teamKey) => {
-      if (!container) return;
-      container.innerHTML = '';
-      const teamMembers = room.members.filter((m) => m.team === teamKey);
-      for (let i = 0; i < room.teamSize; i++) {
-        const m = teamMembers[i];
-        const card = document.createElement('div');
-        if (m) {
-          const isMe = m.id === this.net.clientId;
-          card.className = `lobby-member-card ${isMe ? 'me' : ''} ${m.ready ? 'ready' : ''}`;
-          card.innerHTML = `
-            <div class="lm-name">
-              <span>${m.name}${isMe ? ' (YOU)' : ''}</span>
-              ${m.isHost ? '<span class="lm-host">HOST</span>' : ''}
-            </div>
-            <span class="lm-status ${m.ready ? 'ready' : ''}">${m.isHost ? 'HOST' : m.ready ? 'READY' : 'WAIT'}</span>
-          `;
-        } else {
-          card.className = 'lobby-member-card empty';
-          card.innerHTML = `
-            <div class="lm-name"><span>空き枠${room.teamSize > 1 ? '（開始時にAI自動補充）' : '（対戦相手待機中）'}</span></div>
-            <span class="lm-status ai">${room.teamSize > 1 ? 'AI FILL' : 'OPEN'}</span>
-          `;
-        }
-        container.appendChild(card);
-      }
+    const teamStyles = {
+      A: { label: 'TEAM A（青）', cls: 'team-a-col', colorCls: 'main-color' },
+      B: { label: 'TEAM B（赤）', cls: 'team-b-col', colorCls: 'enemy-color' },
+      C: { label: 'TEAM C（橙）', cls: 'team-c-col', colorCls: 'squad-c-color' },
+      D: { label: 'TEAM D（紫）', cls: 'team-d-col', colorCls: 'squad-d-color' },
     };
 
-    renderTeam(this.elLobbyTeamA, 'A');
-    renderTeam(this.elLobbyTeamB, 'B');
+    if (this.elLobbyTeamsGrid) {
+      this.elLobbyTeamsGrid.innerHTML = '';
+      this.elLobbyTeamsGrid.dataset.teamCount = String(teams.length);
+      for (const teamKey of teams) {
+        const st = teamStyles[teamKey] || teamStyles.B;
+        const col = document.createElement('div');
+        col.className = `lobby-team-col ${st.cls}`;
+
+        const head = document.createElement('div');
+        head.className = 'lobby-team-head';
+        head.innerHTML = `<span class="${st.colorCls}">${st.label}</span>`;
+        const switchBtn = document.createElement('button');
+        switchBtn.type = 'button';
+        switchBtn.className = 'btn-chip';
+        switchBtn.textContent = `TEAM ${teamKey} へ`;
+        switchBtn.addEventListener('click', () => this.net.switchTeam(teamKey));
+        head.appendChild(switchBtn);
+
+        const list = document.createElement('div');
+        list.className = 'lobby-member-list';
+        const teamMembers = room.members.filter((m) => m.team === teamKey);
+        for (let i = 0; i < room.teamSize; i++) {
+          const m = teamMembers[i];
+          const card = document.createElement('div');
+          if (m) {
+            const isMe = m.id === this.net.clientId;
+            card.className = `lobby-member-card ${isMe ? 'me' : ''} ${m.ready ? 'ready' : ''}`;
+            card.innerHTML = `
+              <div class="lm-name">
+                <span>${m.name}${isMe ? ' (YOU)' : ''}</span>
+                ${m.isHost ? '<span class="lm-host">HOST</span>' : ''}
+              </div>
+              <span class="lm-status ${m.ready ? 'ready' : ''}">${m.isHost ? 'HOST' : m.ready ? 'READY' : 'WAIT'}</span>
+            `;
+          } else {
+            card.className = 'lobby-member-card empty';
+            card.innerHTML = `
+              <div class="lm-name"><span>空き枠${room.format !== '1v1' ? '（開始時にAI自動補充）' : '（対戦相手待機中）'}</span></div>
+              <span class="lm-status ai">${room.format !== '1v1' ? 'AI FILL' : 'OPEN'}</span>
+            `;
+          }
+          list.appendChild(card);
+        }
+
+        col.append(head, list);
+        this.elLobbyTeamsGrid.appendChild(col);
+      }
+    }
+
     this._renderOwnLoadoutPreview();
 
     const me = room.members.find((m) => m.id === this.net.clientId);
@@ -482,10 +526,10 @@ export class LobbyUI {
       this.btnStartMatch.classList.toggle('hidden', !isHost);
       const allGuestsReady = room.members.every((m) => m.isHost || m.ready);
       const hasEnough = room.format === '1v1' ? room.members.length >= 2 : room.members.length >= 1;
-      const aiCount = room.teamSize * 2 - room.members.length;
+      const aiCount = totalSlots - room.members.length;
       this.btnStartMatch.disabled = !(allGuestsReady && hasEnough);
       this.btnStartMatch.textContent =
-        room.teamSize > 1 && aiCount > 0
+        room.format !== '1v1' && aiCount > 0
           ? `出撃開始（空き${aiCount}枠をAI補充）`
           : '出撃開始 (START MATCH)';
     }

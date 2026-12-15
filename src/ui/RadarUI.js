@@ -1,4 +1,4 @@
-import { PHYSICS } from '../config/constants.js';
+import { PHYSICS, SQUAD_META } from '../config/constants.js';
 
 /**
  * サイバーSF風リアルタイム2Dタクティカルレーダー。
@@ -22,7 +22,7 @@ export class RadarUI {
     if (!player) return;
 
     this.sweepAngle = (this.sweepAngle + dt * 2.1) % (Math.PI * 2);
-    this.elStealthBadge.classList.toggle('hidden', !player.bagwormActive);
+    this.elStealthBadge.classList.toggle('hidden', !(player.bagwormActive || player.chameleonActive));
 
     const ctx = this.ctx;
     const w = this.size;
@@ -130,7 +130,7 @@ export class RadarUI {
       const isAlly = f.team === player.team;
 
       if (!isAlly) {
-        if (f.bagwormActive) continue;
+        if (f.bagwormActive || f.chameleonActive) continue;
         if (!physics.hasLineOfSight(playerEye, f.getCenterPosition())) continue;
         enemyDetected = true;
       }
@@ -143,17 +143,20 @@ export class RadarUI {
         ctx.arc(p.x, p.y, 4.0, 0, Math.PI * 2);
         ctx.fill();
       } else {
-        // 敵感知パルスリング＋微弱ノイズ
-        ctx.strokeStyle = `rgba(255, 77, 109, ${0.35 + pulse * 0.45})`;
+        const sqHex = (SQUAD_META[f.team] && SQUAD_META[f.team].hex) || '#ff4d6d';
+        // 敵感知パルスリング＋微弱ノイズ（B級ランク戦の部隊別カラー対応）
+        ctx.strokeStyle = sqHex;
+        ctx.globalAlpha = 0.35 + pulse * 0.45;
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.arc(p.x, p.y, 6.5 + pulse * 4.5, 0, Math.PI * 2);
         ctx.stroke();
+        ctx.globalAlpha = 1.0;
 
         const jx = (Math.random() - 0.5) * 1.1;
         const jy = (Math.random() - 0.5) * 1.1;
-        ctx.fillStyle = '#ff4d6d';
-        ctx.strokeStyle = '#ffd6e0';
+        ctx.fillStyle = sqHex;
+        ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 1.2;
         ctx.beginPath();
         ctx.moveTo(p.x + jx, p.y - 5.2 + jy);

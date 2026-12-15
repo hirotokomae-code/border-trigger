@@ -7,6 +7,7 @@ import {
   DEFAULT_LOADOUT,
   RECOMMENDED_BUILDS,
   GAME_MODES,
+  WEATHER_MODES,
   AI_DIFFICULTIES,
   computeDerivedStats,
 } from '../config/constants.js';
@@ -26,6 +27,7 @@ function cloneConfig(cfg) {
     },
     modeId: cfg.modeId,
     mapId: cfg.mapId,
+    weatherId: cfg.weatherId || 'clear',
     difficultyId: cfg.difficultyId,
   };
 }
@@ -46,6 +48,7 @@ export class SetupUI {
       },
       modeId: '1v1',
       mapId: 'cyber_arena',
+      weatherId: 'clear',
       difficultyId: 'normal',
     };
     this._loadSavedState();
@@ -65,6 +68,7 @@ export class SetupUI {
     this.elInfoBox = document.getElementById('trigger-info-box');
     this.elModeSelector = document.getElementById('mode-selector');
     this.elMapSelector = document.getElementById('map-selector');
+    this.elWeatherSelector = document.getElementById('weather-selector');
     this.elDifficultySelector = document.getElementById('difficulty-selector');
     this.elFooterSummary = document.getElementById('setup-footer-summary');
     this.btnSortie = document.getElementById('btn-sortie');
@@ -130,6 +134,9 @@ export class SetupUI {
       if (saved && MAPS[saved.mapId]) {
         this.state.mapId = saved.mapId;
       }
+      if (saved && WEATHER_MODES.some((w) => w.id === saved.weatherId)) {
+        this.state.weatherId = saved.weatherId;
+      }
       if (saved && AI_DIFFICULTIES.some((d) => d.id === saved.difficultyId)) {
         this.state.difficultyId = saved.difficultyId;
       }
@@ -162,8 +169,9 @@ export class SetupUI {
     if (!this.elFooterSummary) return;
     const mode = GAME_MODES.find((m) => m.id === this.state.modeId) || GAME_MODES[0];
     const map = MAPS[this.state.mapId] || MAP_LIST[0];
+    const weather = WEATHER_MODES.find((w) => w.id === this.state.weatherId) || WEATHER_MODES[0];
     const diff = AI_DIFFICULTIES.find((d) => d.id === this.state.difficultyId) || AI_DIFFICULTIES[1];
-    this.elFooterSummary.textContent = `${mode.name}  //  ${map.name}  //  AI: ${diff.name}`;
+    this.elFooterSummary.textContent = `${mode.name}  //  ${map.name} (${weather.id.toUpperCase()})  //  AI: ${diff.name}`;
   }
 
   _init() {
@@ -208,6 +216,7 @@ export class SetupUI {
     this._renderSavedBuilds();
     this._renderModes();
     this._renderMaps();
+    this._renderWeathers();
     this._renderDifficulties();
     this._updateFooterSummary();
     this._showTriggerInfo(this.state.loadout.main[0]);
@@ -510,6 +519,26 @@ export class SetupUI {
     }
   }
 
+  _renderWeathers() {
+    if (!this.elWeatherSelector) return;
+    this.elWeatherSelector.innerHTML = '';
+    for (const w of WEATHER_MODES) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = `select-card ${this.state.weatherId === w.id ? 'selected' : ''}`;
+      card.innerHTML = `
+        <div class="select-card-title">${w.name.split(' ')[0]}</div>
+        <div class="select-card-sub">${w.desc}</div>
+      `;
+      card.addEventListener('click', () => {
+        this.state.weatherId = w.id;
+        this._renderWeathers();
+        this._saveState();
+      });
+      this.elWeatherSelector.appendChild(card);
+    }
+  }
+
   _renderDifficulties() {
     if (!this.elDifficultySelector) return;
     this.elDifficultySelector.innerHTML = '';
@@ -551,8 +580,9 @@ export class SetupUI {
     this._renderLoadout();
     this._renderModes();
     this._renderMaps();
+    this._renderWeathers();
     this._renderDifficulties();
-    this._saveState();
+    this._saveState(true);
   }
 
   getConfig() {

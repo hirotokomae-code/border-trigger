@@ -23,16 +23,22 @@ export class ResultUI {
     });
   }
 
-  show({ victory, elapsedSec, player, fighters, isPvP = false }) {
-    this.elBanner.textContent = victory ? 'VICTORY' : 'DEFEAT';
+  show({ victory, elapsedSec, player, fighters, isPvP = false, isRankWar = false, squadScores = null, myNetTeam = 'A' }) {
+    this.elBanner.textContent = victory
+      ? isRankWar ? 'RANK #1 — VICTORY' : 'VICTORY'
+      : isRankWar ? 'RANK WAR FINISHED' : 'DEFEAT';
     this.elBanner.classList.toggle('defeat', !victory);
-    this.elSubtitle.textContent = victory
-      ? isPvP
-        ? '相手チームの全機ベイルアウトを確認 — オンライン対戦勝利！'
-        : '敵部隊の全機ベイルアウトを確認 — 作戦完了'
-      : isPvP
-        ? '味方チームの全機がベイルアウト — オンライン対戦敗北'
-        : '味方部隊の全機がベイルアウト — シミュレーション終了';
+    this.elSubtitle.textContent = isRankWar
+      ? victory
+        ? 'B級ランク戦 ポイント首位獲得！ — 部隊勝利'
+        : 'B級ランク戦 終了 — 最終ポイント集計結果'
+      : victory
+        ? isPvP
+          ? '相手チームの全機ベイルアウトを確認 — オンライン対戦勝利！'
+          : '敵部隊の全機ベイルアウトを確認 — 作戦完了'
+        : isPvP
+          ? '味方チームの全機がベイルアウト — オンライン対戦敗北'
+          : '味方部隊の全機がベイルアウト — シミュレーション終了';
 
     if (this.btnRematch) {
       this.btnRematch.textContent = isPvP ? 'ロビーへ戻る' : '同じ設定で再戦';
@@ -51,9 +57,30 @@ export class ResultUI {
     `;
 
     this.elRoster.innerHTML = '';
+
+    // B級ランク戦（3〜4部隊）：部隊別ポイント順位表を先頭に表示
+    if (isRankWar && Array.isArray(squadScores) && squadScores.length > 0) {
+      const rankWrap = document.createElement('div');
+      rankWrap.className = 'rankwar-standings';
+      squadScores.forEach((sq, idx) => {
+        const isMine = sq.visualTeam === TEAMS.ALLY || (isPvP && sq.team === myNetTeam);
+        const row = document.createElement('div');
+        row.className = `rankwar-row ${idx === 0 ? 'first' : ''} ${isMine ? 'mine' : ''}`;
+        const label = sq.label || `TEAM ${sq.team}${isMine ? ' (YOU)' : ''}`;
+        row.innerHTML = `
+          <span class="rw-pos">#${idx + 1}</span>
+          <strong>${label}</strong>
+          <span class="rw-pts">${sq.points} pt</span>
+          <span class="rw-detail">撃破 ${sq.kills}pt${sq.survivalBonus ? ` + 生存 ${sq.survivalBonus}pt` : ''}</span>
+        `;
+        rankWrap.appendChild(row);
+      });
+      this.elRoster.appendChild(rankWrap);
+    }
+
     for (const f of fighters) {
       const row = document.createElement('div');
-      row.className = `result-row ${f.team === TEAMS.ENEMY ? 'enemy' : ''}`;
+      row.className = `result-row ${f.team !== TEAMS.ALLY ? 'enemy' : ''}`;
       row.innerHTML = `
         <strong>${f.name}</strong>
         <span>${f.alive ? 'SURVIVED' : 'BAIL OUT'}</span>

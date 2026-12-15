@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { TEAMS } from '../config/constants.js';
+import { TEAMS, SQUAD_META } from '../config/constants.js';
 import { getTriggerDef } from '../config/triggers.js';
 import { RadarUI } from './RadarUI.js';
 
@@ -73,9 +73,10 @@ export class BattleHUD {
     this.elPauseOverlay.classList.toggle('hidden', !paused);
   }
 
-  initMatch(modeDef, mapDef, player, fighters) {
+  initMatch(modeDef, mapDef, player, fighters, extra = {}) {
     this.elModeLabel.textContent = modeDef.name;
-    this.elMapLabel.textContent = mapDef.enName;
+    const wTag = extra.weatherName && extra.weatherName !== '通常視界 (CLEAR)' ? ` // ${extra.weatherName}` : '';
+    this.elMapLabel.textContent = `${mapDef.enName}${wTag}`;
     this.elFeed.innerHTML = '';
     if (this.elDamagePopupLayer) this.elDamagePopupLayer.innerHTML = '';
     this.comboHits = 0;
@@ -117,14 +118,16 @@ export class BattleHUD {
 
     for (const f of fighters) {
       const chip = document.createElement('div');
-      chip.className = `roster-chip ${f.team === TEAMS.ENEMY ? 'enemy' : ''}`;
+      const sqClass = f.team === TEAMS.SQUAD_C ? 'enemy squad-c' : f.team === TEAMS.SQUAD_D ? 'enemy squad-d' : f.team !== TEAMS.ALLY ? 'enemy' : '';
+      chip.className = `roster-chip ${sqClass}`;
       chip.id = `roster-${f.id}`;
+      const sqHex = (SQUAD_META[f.team] && SQUAD_META[f.team].hex) || '#ff4d6d';
       chip.innerHTML = `
         <div class="roster-name">
           <span>${f.name}</span>
           <span class="roster-state">ACTIVE</span>
         </div>
-        <div class="roster-hp-bg"><div class="roster-hp-fg" style="width:100%"></div></div>
+        <div class="roster-hp-bg"><div class="roster-hp-fg" style="width:100%${f.team !== TEAMS.ALLY ? `;background:${sqHex}` : ''}"></div></div>
       `;
       if (f.team === TEAMS.ALLY) this.elAllyRoster.appendChild(chip);
       else this.elEnemyRoster.appendChild(chip);
@@ -272,7 +275,20 @@ export class BattleHUD {
     this.elMainMode.textContent = this._describeMode(player, 'main');
     this.elSubMode.textContent = this._describeMode(player, 'sub');
     if (this.elScopeOverlay) {
-      this.elScopeOverlay.classList.toggle('hidden', !player.isScoped());
+      const scoped = player.isScoped();
+      this.elScopeOverlay.classList.toggle('hidden', !scoped);
+      if (scoped) {
+        const tag = this.elScopeOverlay.querySelector('.scope-tag');
+        if (tag) {
+          const sid = player.getActiveSniperId();
+          tag.textContent =
+            sid === 'lightning'
+              ? 'LIGHTNING LIGHT SCOPE // 1.8x'
+              : sid === 'egret'
+                ? 'EGRET LONG-RANGE SCOPE // 2.8x'
+                : 'IBIS OPTICAL SCOPE // 2.4x';
+        }
+      }
     }
 
     // チャージバー表示
@@ -349,14 +365,30 @@ export class BattleHUD {
       }
       return `[F] ${player.getShieldMode().label}`;
     }
-    if (id === 'asteroid' || id === 'hound' || id === 'meteora' || id === 'ibis') {
+    if (id === 'asteroid' || id === 'hound' || id === 'meteora' || id === 'viper' || id === 'ibis' || id === 'lightning' || id === 'egret') {
       const m = player.getShooterMode(id);
-      if (id === 'ibis') {
+      if (id === 'ibis' || id === 'lightning' || id === 'egret') {
+        const cost = getTriggerDef(id).trionCost;
         return cd > 0.05
-          ? `[F] ${m.label} / 装填中 ${cd.toFixed(1)}s (28ENG)`
-          : `[F] ${m.label} / 消費28ENG`;
+          ? `[F] ${m.label} / 装填中 ${cd.toFixed(1)}s (${cost}ENG)`
+          : `[F] ${m.label} / 消費${cost}ENG`;
       }
       return `[F] ${m.label}`;
+    }
+    if (id === 'chameleon') {
+      return player.chameleonActive
+        ? '光学迷彩 稼働中（他トリガー不可 / 8.5ENG/s）'
+        : '押下で完全透明化（起動中は他トリガー不可）';
+    }
+    if (id === 'escudo') {
+      return cd > 0.05
+        ? `エスクード冷却中 (${cd.toFixed(1)}s) / 消費18ENG`
+        : '押下で物理盾ウォール召喚（最大2枚・18ENG）';
+    }
+    if (id === 'spider') {
+      return cd > 0.05
+        ? `スパイダー冷却中 (${cd.toFixed(1)}s) / 消費14ENG`
+        : '押下でワイヤー陣展開（敵-42%減速・14ENG）';
     }
     if (id === 'bagworm') {
       return player.bagwormActive
