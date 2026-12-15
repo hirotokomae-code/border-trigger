@@ -18,6 +18,17 @@
   <!-- 3D Viewport -->
   <div id="game-container"></div>
 
+  <!-- Floating Banner while editing loadout/stats inside an active PvP Room -->
+  <div id="lobby-editing-bar" class="lobby-editing-bar hidden">
+    <div class="lobby-editing-left">
+      <span class="lobby-editing-dot"></span>
+      <span id="lobby-editing-room-text">ルーム待機中 — ステータス・トリガーを変更できます（自動同期）</span>
+    </div>
+    <button type="button" id="btn-return-lobby-from-edit" class="btn-primary lobby-return-btn">
+      ✔ ロビーへ戻る
+    </button>
+  </div>
+
   <!-- =========================================================
        PRE-SORTIE SETUP SCREEN (Character Make & Trigger Loadout)
        ========================================================= -->
@@ -392,6 +403,21 @@
             <button type="button" id="btn-join-team-b" class="btn-chip">TEAM B へ</button>
           </div>
           <div id="lobby-team-b" class="lobby-member-list"></div>
+        </div>
+      </div>
+
+      <!-- Own Loadout & Stats Editor inside Lobby -->
+      <div class="lobby-loadout-card">
+        <div class="lobby-loadout-head">
+          <span class="lobby-loadout-title">あなたの現在の編成（ルーム待機中も変更OK）</span>
+          <button type="button" id="btn-lobby-edit-loadout" class="btn-secondary lobby-edit-btn">
+            ⚙ ステータス・武器を詳しく編集
+          </button>
+        </div>
+        <div id="lobby-loadout-summary" class="lobby-loadout-summary"></div>
+        <div class="lobby-quick-builds-wrap">
+          <span class="lobby-quick-label">ワンクリック切替：</span>
+          <div id="lobby-quick-builds" class="lobby-quick-builds"></div>
         </div>
       </div>
 
