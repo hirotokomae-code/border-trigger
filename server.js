@@ -26,13 +26,16 @@ const MIME_TYPES = {
   '.woff2': 'font/woff2',
 };
 
-const FORMAT_TEAM_SIZE = {
-  '1v1': 1,
-  '2v2': 2,
-  '3v3': 3,
+const FORMAT_CONFIG = {
+  '1v1':   { teamSize: 1, teams: ['A', 'B'], isRankWar: false },
+  '2v2':   { teamSize: 2, teams: ['A', 'B'], isRankWar: false },
+  '3v3':   { teamSize: 3, teams: ['A', 'B'], isRankWar: false },
+  'rank3': { teamSize: 1, teams: ['A', 'B', 'C'], isRankWar: true },
+  'rank4': { teamSize: 1, teams: ['A', 'B', 'C', 'D'], isRankWar: true },
 };
 
-const VALID_MAPS = new Set(['cyber_arena', 'urban_city']);
+const VALID_MAPS = new Set(['cyber_arena', 'urban_city', 'shopping_mall', 'riverbank']);
+const VALID_WEATHERS = new Set(['clear', 'fog', 'blackout']);
 const ROOM_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 const AI_PRESETS = {
@@ -156,6 +159,8 @@ const quickQueues = {
   '1v1': [],
   '2v2': [],
   '3v3': [],
+  'rank3': [],
+  'rank4': [],
 };
 
 function send(client, payload) {
@@ -198,7 +203,10 @@ function serializeRoom(room) {
     roomId: room.id,
     format: room.format,
     teamSize: room.teamSize,
+    teams: room.teams,
+    isRankWar: Boolean(room.isRankWar),
     mapId: room.mapId,
+    weatherId: room.weatherId || 'clear',
     hostId: room.hostId,
     state: room.state,
     isQuickMatch: Boolean(room.isQuickMatch),
@@ -227,7 +235,8 @@ function removeFromQuickQueues(clientId) {
 
 function broadcastQuickQueueStatus(format) {
   const q = quickQueues[format];
-  const needed = FORMAT_TEAM_SIZE[format] * 2;
+  const fcfg = FORMAT_CONFIG[format] || FORMAT_CONFIG['1v1'];
+  const needed = fcfg.teamSize * fcfg.teams.length;
   for (const item of q) {
     const c = clients.get(item.clientId);
     if (c) {
@@ -243,14 +252,17 @@ function broadcastQuickQueueStatus(format) {
   }
 }
 
-function createRoomForClients(format, mapId, hostClient, isQuickMatch = false) {
-  const teamSize = FORMAT_TEAM_SIZE[format] || 1;
+function createRoomForClients(format, mapId, weatherId, hostClient, isQuickMatch = false) {
+  const fcfg = FORMAT_CONFIG[format] || FORMAT_CONFIG['1v1'];
   const roomId = generateRoomId();
   const room = {
     id: roomId,
-    format,
-    teamSize,
+    format: FORMAT_CONFIG[format] ? format : '1v1',
+    teamSize: fcfg.teamSize,
+    teams: [...fcfg.teams],
+    isRankWar: fcfg.isRankWar,
     mapId: VALID_MAPS.has(mapId) ? mapId : 'cyber_arena',
+    weatherId: VALID_WEATHERS.has(weatherId) ? weatherId : 'clear',
     hostId: hostClient.id,
     state: 'lobby', // 'lobby' | 'playing' | 'ended'
     isQuickMatch,
@@ -262,11 +274,16 @@ function createRoomForClients(format, mapId, hostClient, isQuickMatch = false) {
 }
 
 function pickBalancedTeam(room) {
-  const countA = room.members.filter((m) => m.team === 'A').length;
-  const countB = room.members.filter((m) => m.team === 'B').length;
-  if (countA < room.teamSize && countA <= countB) return 'A';
-  if (countB < room.teamSize) return 'B';
-  return countA < room.teamSize ? 'A' : null;
+  let best = null;
+  let bestCount = Infinity;
+  for (const t of room.teams) {
+    const cnt = room.members.filter((m) => m.team === t).length;
+    if (cnt < room.teamSize && cnt < bestCount) {
+      bestCount = cnt;
+      best = t;
+    }
+  }
+  return best;
 }
 
 function addMemberToRoom(room, client, profile) {
@@ -341,17 +358,12 @@ function startRoomMatch(room) {
   const teamSize = room.teamSize;
   const fightersList = [];
   const fightersMap = new Map();
+  const aiOrder = ['attacker', 'shooter', 'allrounder'];
 
-  const teamMembers = {
-    A: room.members.filter((m) => m.team === 'A'),
-    B: room.members.filter((m) => m.team === 'B'),
-  };
-
-  const aiOrder = teamSize === 1 ? ['allrounder'] : ['attacker', 'shooter', 'allrounder'];
-
-  for (const team of ['A', 'B']) {
+  room.teams.forEach((team, tIdx) => {
+    const members = room.members.filter((m) => m.team === team);
     let slot = 0;
-    for (const m of teamMembers[team]) {
+    for (const m of members) {
       const maxTrion = computeMaxTrion(m.stats);
       const entry = {
         id: m.id,
@@ -375,7 +387,7 @@ function startRoomMatch(room) {
     }
     // 足りない枠をAI（CPU）で自動補充
     while (slot < teamSize) {
-      const roleKey = aiOrder[slot % aiOrder.length];
+      const roleKey = aiOrder[(slot + tIdx) % aiOrder.length];
       const preset = AI_PRESETS[roleKey];
       const maxTrion = computeMaxTrion(preset.stats);
       const aiId = `ai_${team}_${slot}`;
@@ -403,7 +415,7 @@ function startRoomMatch(room) {
       fightersMap.set(entry.id, entry);
       slot++;
     }
-  }
+  });
 
   room.state = 'playing';
   room.match = {
@@ -417,7 +429,10 @@ function startRoomMatch(room) {
     roomId: room.id,
     format: room.format,
     teamSize: room.teamSize,
+    teams: room.teams,
+    isRankWar: Boolean(room.isRankWar),
     mapId: room.mapId,
+    weatherId: room.weatherId || 'clear',
     hostId: room.hostId,
     fighters: fightersList,
   });
@@ -425,18 +440,45 @@ function startRoomMatch(room) {
 
 function checkMatchWinCondition(room) {
   if (!room.match || room.match.ended) return;
-  let aliveA = 0;
-  let aliveB = 0;
+  const aliveByTeam = {};
+  for (const t of room.teams) aliveByTeam[t] = 0;
   for (const f of room.match.fighters.values()) {
-    if (!f.alive) continue;
-    if (f.team === 'A') aliveA++;
-    else aliveB++;
+    if (f.alive && aliveByTeam[f.team] !== undefined) aliveByTeam[f.team]++;
   }
-  if (aliveA === 0 || aliveB === 0) {
+  const survivingTeams = room.teams.filter((t) => aliveByTeam[t] > 0);
+  if (survivingTeams.length <= 1) {
     room.match.ended = true;
     room.state = 'ended';
-    const winnerTeam = aliveB === 0 ? 'A' : 'B';
+    const survivorTeam = survivingTeams[0] || room.teams[0];
     const elapsedSec = Math.max(1, (Date.now() - room.match.startedAt) / 1000);
+
+    // 部隊別ポイント集計（B級ランク戦：撃破+1pt / 最終生存+2pt）
+    const squadScores = room.teams.map((t) => {
+      const members = Array.from(room.match.fighters.values()).filter((f) => f.team === t);
+      const kills = members.reduce((s, f) => s + f.kills, 0);
+      const damage = Math.round(members.reduce((s, f) => s + f.damageDealt, 0));
+      const survived = aliveByTeam[t] > 0;
+      const survivalBonus = room.isRankWar && survived ? 2 : 0;
+      return {
+        team: t,
+        kills,
+        survivalBonus,
+        points: kills + survivalBonus,
+        survived,
+        damage,
+      };
+    });
+
+    squadScores.sort((a, b) => {
+      if (room.isRankWar) {
+        if (b.points !== a.points) return b.points - a.points;
+        if (b.survived !== a.survived) return (b.survived ? 1 : 0) - (a.survived ? 1 : 0);
+        return b.damage - a.damage;
+      }
+      return (b.survived ? 1 : 0) - (a.survived ? 1 : 0);
+    });
+
+    const winnerTeam = room.isRankWar ? squadScores[0].team : survivorTeam;
     const scoreboard = Array.from(room.match.fighters.values()).map((f) => ({
       id: f.id,
       name: f.name,
@@ -452,6 +494,8 @@ function checkMatchWinCondition(room) {
     broadcastRoom(room, {
       type: 'match_over',
       winnerTeam,
+      isRankWar: Boolean(room.isRankWar),
+      squadScores,
       elapsedSec,
       scoreboard,
     });
@@ -460,14 +504,15 @@ function checkMatchWinCondition(room) {
 
 function tryLaunchQuickMatch(format, forceAiFill = false) {
   const q = quickQueues[format];
-  const needed = FORMAT_TEAM_SIZE[format] * 2;
-  if (q.length === 0) return;
+  const fcfg = FORMAT_CONFIG[format] || FORMAT_CONFIG['1v1'];
+  const needed = fcfg.teamSize * fcfg.teams.length;
+  if (!q || q.length === 0) return;
 
   if (q.length >= needed) {
     const batch = q.splice(0, needed);
     const firstClient = clients.get(batch[0].clientId);
     if (!firstClient) return;
-    const room = createRoomForClients(format, batch[0].mapId, firstClient, true);
+    const room = createRoomForClients(format, batch[0].mapId, batch[0].weatherId, firstClient, true);
     for (const item of batch) {
       const c = clients.get(item.clientId);
       if (c) addMemberToRoom(room, c, item);
@@ -481,7 +526,7 @@ function tryLaunchQuickMatch(format, forceAiFill = false) {
     const batch = q.splice(0, Math.min(q.length, needed));
     const firstClient = clients.get(batch[0].clientId);
     if (!firstClient) return;
-    const room = createRoomForClients(format, batch[0].mapId, firstClient, true);
+    const room = createRoomForClients(format, batch[0].mapId, batch[0].weatherId, firstClient, true);
     for (const item of batch) {
       const c = clients.get(item.clientId);
       if (c) addMemberToRoom(room, c, item);
@@ -491,10 +536,10 @@ function tryLaunchQuickMatch(format, forceAiFill = false) {
   }
 }
 
-// クイックマッチ待機タイマー（2v2/3v3で2人以上が15秒待機したらAI補充で自動開始）
+// クイックマッチ待機タイマー（2v2/3v3/ランク戦で2人以上が15秒待機したらAI補充で自動開始）
 setInterval(() => {
   const now = Date.now();
-  for (const fmt of ['2v2', '3v3']) {
+  for (const fmt of ['2v2', '3v3', 'rank3', 'rank4']) {
     const q = quickQueues[fmt];
     if (q.length >= 2 && now - q[0].joinedAt >= 15000) {
       tryLaunchQuickMatch(fmt, true);
@@ -538,8 +583,8 @@ wss.on('connection', (ws) => {
       case 'create_room': {
         removeFromQuickQueues(client.id);
         leaveCurrentRoom(client);
-        const fmt = FORMAT_TEAM_SIZE[msg.format] ? msg.format : '1v1';
-        const room = createRoomForClients(fmt, msg.mapId, client, false);
+        const fmt = FORMAT_CONFIG[msg.format] ? msg.format : '1v1';
+        const room = createRoomForClients(fmt, msg.mapId, msg.weatherId, client, false);
         addMemberToRoom(room, client, msg);
         send(client, { type: 'room_joined', room: serializeRoom(room) });
         break;
@@ -558,7 +603,7 @@ wss.on('connection', (ws) => {
           send(client, { type: 'error', message: 'このルームはすでに対戦中です。' });
           break;
         }
-        if (room.members.length >= room.teamSize * 2) {
+        if (room.members.length >= room.teamSize * room.teams.length) {
           send(client, { type: 'error', message: 'このルームは満員です。' });
           break;
         }
@@ -581,11 +626,12 @@ wss.on('connection', (ws) => {
       case 'quick_match': {
         removeFromQuickQueues(client.id);
         leaveCurrentRoom(client);
-        const fmt = FORMAT_TEAM_SIZE[msg.format] ? msg.format : '1v1';
+        const fmt = FORMAT_CONFIG[msg.format] ? msg.format : '1v1';
         quickQueues[fmt].push({
           clientId: client.id,
           name: sanitizeName(msg.name, `AGENT-${client.seq}`),
           mapId: VALID_MAPS.has(msg.mapId) ? msg.mapId : 'cyber_arena',
+          weatherId: VALID_WEATHERS.has(msg.weatherId) ? msg.weatherId : 'clear',
           stats: sanitizeStats(msg.stats),
           loadout: sanitizeLoadout(msg.loadout),
           joinedAt: Date.now(),
@@ -596,7 +642,7 @@ wss.on('connection', (ws) => {
       }
 
       case 'quick_force_start': {
-        for (const fmt of ['2v2', '3v3']) {
+        for (const fmt of ['2v2', '3v3', 'rank3', 'rank4']) {
           if (quickQueues[fmt].some((item) => item.clientId === client.id)) {
             tryLaunchQuickMatch(fmt, true);
             break;
@@ -627,7 +673,7 @@ wss.on('connection', (ws) => {
         if (!room || room.state !== 'lobby') break;
         const m = room.members.find((x) => x.id === client.id);
         if (!m) break;
-        const target = msg.team === 'B' ? 'B' : 'A';
+        const target = room.teams.includes(msg.team) ? msg.team : room.teams[0];
         const targetCount = room.members.filter((x) => x.team === target).length;
         if (m.team !== target && targetCount < room.teamSize) {
           m.team = target;
@@ -641,6 +687,16 @@ wss.on('connection', (ws) => {
         if (!room || room.state !== 'lobby' || room.hostId !== client.id) break;
         if (VALID_MAPS.has(msg.mapId)) {
           room.mapId = msg.mapId;
+          broadcastRoom(room, { type: 'room_update', room: serializeRoom(room) });
+        }
+        break;
+      }
+
+      case 'set_weather': {
+        const room = client.roomId ? rooms.get(client.roomId) : null;
+        if (!room || room.state !== 'lobby' || room.hostId !== client.id) break;
+        if (VALID_WEATHERS.has(msg.weatherId)) {
+          room.weatherId = msg.weatherId;
           broadcastRoom(room, { type: 'room_update', room: serializeRoom(room) });
         }
         break;

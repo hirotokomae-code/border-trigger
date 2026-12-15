@@ -63,7 +63,10 @@ namespace BorderTriggerServer {
     public string Id;
     public string Format;
     public int TeamSize;
+    public string[] Teams;
+    public bool IsRankWar;
     public string MapId;
+    public string WeatherId;
     public string HostId;
     public string State; // lobby | playing | ended
     public bool IsQuickMatch;
@@ -75,6 +78,7 @@ namespace BorderTriggerServer {
     public string ClientId;
     public string Name;
     public string MapId;
+    public string WeatherId;
     public Dictionary<string, object> Stats;
     public Dictionary<string, object> Loadout;
     public DateTime JoinedAt;
@@ -95,6 +99,8 @@ namespace BorderTriggerServer {
       { "1v1", new List<QuickItem>() },
       { "2v2", new List<QuickItem>() },
       { "3v3", new List<QuickItem>() },
+      { "rank3", new List<QuickItem>() },
+      { "rank4", new List<QuickItem>() },
     };
 
     private static readonly Dictionary<string, string> MimeTypes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) {
@@ -507,8 +513,25 @@ namespace BorderTriggerServer {
       return 1;
     }
 
+    private string[] FormatTeams(string fmt) {
+      if (fmt == "rank3") return new[] { "A", "B", "C" };
+      if (fmt == "rank4") return new[] { "A", "B", "C", "D" };
+      return new[] { "A", "B" };
+    }
+
+    private string NormalizeFormat(string fmt) {
+      if (fmt == "2v2" || fmt == "3v3" || fmt == "rank3" || fmt == "rank4") return fmt;
+      return "1v1";
+    }
+
     private string ValidMap(string mapId) {
-      return (mapId == "urban_city") ? "urban_city" : "cyber_arena";
+      if (mapId == "urban_city" || mapId == "shopping_mall" || mapId == "riverbank") return mapId;
+      return "cyber_arena";
+    }
+
+    private string ValidWeather(string weatherId) {
+      if (weatherId == "fog" || weatherId == "blackout") return weatherId;
+      return "clear";
     }
 
     private string GenerateRoomIdLocked() {
@@ -538,7 +561,10 @@ namespace BorderTriggerServer {
         { "roomId", room.Id },
         { "format", room.Format },
         { "teamSize", room.TeamSize },
+        { "teams", room.Teams },
+        { "isRankWar", room.IsRankWar },
         { "mapId", room.MapId },
+        { "weatherId", room.WeatherId ?? "clear" },
         { "hostId", room.HostId },
         { "state", room.State },
         { "isQuickMatch", room.IsQuickMatch },
@@ -546,15 +572,19 @@ namespace BorderTriggerServer {
       };
     }
 
-    private Room CreateRoomLocked(string format, string mapId, ClientConn host, bool isQuick) {
-      int ts = FormatTeamSize(format);
-      string fmt = ts == 3 ? "3v3" : ts == 2 ? "2v2" : "1v1";
+    private Room CreateRoomLocked(string format, string mapId, string weatherId, ClientConn host, bool isQuick) {
+      string fmt = NormalizeFormat(format);
+      int ts = FormatTeamSize(fmt);
+      string[] teams = FormatTeams(fmt);
       string id = GenerateRoomIdLocked();
       var r = new Room {
         Id = id,
         Format = fmt,
         TeamSize = ts,
+        Teams = teams,
+        IsRankWar = (fmt == "rank3" || fmt == "rank4"),
         MapId = ValidMap(mapId),
+        WeatherId = ValidWeather(weatherId),
         HostId = host.Id,
         State = "lobby",
         IsQuickMatch = isQuick,
@@ -564,12 +594,15 @@ namespace BorderTriggerServer {
     }
 
     private bool AddMemberLocked(Room room, ClientConn client, string name, Dictionary<string, object> stats, Dictionary<string, object> loadout) {
-      int cA = room.Members.Count(x => x.Team == "A");
-      int cB = room.Members.Count(x => x.Team == "B");
       string team = null;
-      if (cA < room.TeamSize && cA <= cB) team = "A";
-      else if (cB < room.TeamSize) team = "B";
-      else if (cA < room.TeamSize) team = "A";
+      int bestCount = int.MaxValue;
+      foreach (string t in room.Teams) {
+        int cnt = room.Members.Count(x => x.Team == t);
+        if (cnt < room.TeamSize && cnt < bestCount) {
+          bestCount = cnt;
+          team = t;
+        }
+      }
       if (team == null) return false;
 
       room.Members.Add(new RoomMember {
@@ -593,7 +626,7 @@ namespace BorderTriggerServer {
 
     private void BroadcastQuickStatusLocked(string format) {
       var q = quickQueues[format];
-      int needed = FormatTeamSize(format) * 2;
+      int needed = FormatTeamSize(format) * FormatTeams(format).Length;
       foreach (var item in q) {
         ClientConn c;
         if (clients.TryGetValue(item.ClientId, out c)) {
@@ -611,7 +644,7 @@ namespace BorderTriggerServer {
 
     private void TryLaunchQuickLocked(string format, bool forceAi) {
       var q = quickQueues[format];
-      int needed = FormatTeamSize(format) * 2;
+      int needed = FormatTeamSize(format) * FormatTeams(format).Length;
       if (q.Count == 0) return;
 
       if (q.Count >= needed || (forceAi && format != "1v1" && q.Count >= 1)) {
@@ -621,7 +654,7 @@ namespace BorderTriggerServer {
 
         ClientConn host;
         if (!clients.TryGetValue(batch[0].ClientId, out host)) return;
-        var room = CreateRoomLocked(format, batch[0].MapId, host, true);
+        var room = CreateRoomLocked(format, batch[0].MapId, batch[0].WeatherId, host, true);
         foreach (var item in batch) {
           ClientConn c;
           if (clients.TryGetValue(item.ClientId, out c)) {
@@ -635,7 +668,7 @@ namespace BorderTriggerServer {
 
     private void TickQuickQueues() {
       lock (sync) {
-        foreach (var fmt in new[] { "2v2", "3v3" }) {
+        foreach (var fmt in new[] { "2v2", "3v3", "rank3", "rank4" }) {
           var q = quickQueues[fmt];
           if (q.Count >= 2 && (DateTime.UtcNow - q[0].JoinedAt).TotalSeconds >= 15) {
             TryLaunchQuickLocked(fmt, true);
@@ -723,9 +756,10 @@ namespace BorderTriggerServer {
       if (room.State == "playing") return;
       var match = new MatchState { StartedAt = DateTime.UtcNow };
       var list = new List<object>();
-      string[] aiOrder = room.TeamSize == 1 ? new[] { "allrounder" } : new[] { "attacker", "shooter", "allrounder" };
+      string[] aiOrder = new[] { "attacker", "shooter", "allrounder" };
 
-      foreach (string team in new[] { "A", "B" }) {
+      for (int tIdx = 0; tIdx < room.Teams.Length; tIdx++) {
+        string team = room.Teams[tIdx];
         int slot = 0;
         foreach (var m in room.Members.Where(x => x.Team == team)) {
           int maxT = 155 + IntVal(m.Stats, "trion", 5) * 15;
@@ -738,7 +772,7 @@ namespace BorderTriggerServer {
           slot++;
         }
         while (slot < room.TeamSize) {
-          string role = aiOrder[slot % aiOrder.Length];
+          string role = aiOrder[(slot + tIdx) % aiOrder.Length];
           var st = AiStats(role);
           var lo = AiLoadout(role);
           int maxT = 155 + IntVal(st, "trion", 5) * 15;
@@ -763,7 +797,10 @@ namespace BorderTriggerServer {
         { "roomId", room.Id },
         { "format", room.Format },
         { "teamSize", room.TeamSize },
+        { "teams", room.Teams },
+        { "isRankWar", room.IsRankWar },
         { "mapId", room.MapId },
+        { "weatherId", room.WeatherId ?? "clear" },
         { "hostId", room.HostId },
         { "fighters", list },
       });
@@ -780,13 +817,42 @@ namespace BorderTriggerServer {
 
     private void CheckMatchWinLocked(Room room) {
       if (room.Match == null || room.Match.Ended) return;
-      int aliveA = room.Match.Fighters.Values.Count(f => f.Alive && f.Team == "A");
-      int aliveB = room.Match.Fighters.Values.Count(f => f.Alive && f.Team == "B");
-      if (aliveA == 0 || aliveB == 0) {
+      var aliveByTeam = new Dictionary<string, int>();
+      foreach (string t in room.Teams) aliveByTeam[t] = 0;
+      foreach (var f in room.Match.Fighters.Values) {
+        if (f.Alive && aliveByTeam.ContainsKey(f.Team)) aliveByTeam[f.Team]++;
+      }
+      var surviving = room.Teams.Where(t => aliveByTeam[t] > 0).ToList();
+      if (surviving.Count <= 1) {
         room.Match.Ended = true;
         room.State = "ended";
-        string winner = aliveB == 0 ? "A" : "B";
+        string survivor = surviving.Count > 0 ? surviving[0] : room.Teams[0];
         double elapsed = Math.Max(1.0, (DateTime.UtcNow - room.Match.StartedAt).TotalSeconds);
+
+        var scoreObjs = new List<Dictionary<string, object>>();
+        foreach (string t in room.Teams) {
+          var mems = room.Match.Fighters.Values.Where(f => f.Team == t).ToList();
+          int kills = mems.Sum(f => f.Kills);
+          int dmg = mems.Sum(f => f.DamageDealt);
+          bool surv = aliveByTeam[t] > 0;
+          int bonus = (room.IsRankWar && surv) ? 2 : 0;
+          scoreObjs.Add(new Dictionary<string, object> {
+            { "team", t }, { "kills", kills }, { "survivalBonus", bonus },
+            { "points", kills + bonus }, { "survived", surv }, { "damage", dmg },
+          });
+        }
+        scoreObjs.Sort((a, b) => {
+          if (room.IsRankWar) {
+            int dp = Convert.ToInt32(b["points"]) - Convert.ToInt32(a["points"]);
+            if (dp != 0) return dp;
+            int ds = (Convert.ToBoolean(b["survived"]) ? 1 : 0) - (Convert.ToBoolean(a["survived"]) ? 1 : 0);
+            if (ds != 0) return ds;
+            return Convert.ToInt32(b["damage"]) - Convert.ToInt32(a["damage"]);
+          }
+          return (Convert.ToBoolean(b["survived"]) ? 1 : 0) - (Convert.ToBoolean(a["survived"]) ? 1 : 0);
+        });
+
+        string winner = room.IsRankWar ? scoreObjs[0]["team"].ToString() : survivor;
         var board = new List<object>();
         foreach (var f in room.Match.Fighters.Values) {
           board.Add(new Dictionary<string, object> {
@@ -798,6 +864,8 @@ namespace BorderTriggerServer {
         BroadcastRoomLocked(room, new Dictionary<string, object> {
           { "type", "match_over" },
           { "winnerTeam", winner },
+          { "isRankWar", room.IsRankWar },
+          { "squadScores", scoreObjs.Cast<object>().ToList() },
           { "elapsedSec", elapsed },
           { "scoreboard", board },
         });
@@ -824,7 +892,7 @@ namespace BorderTriggerServer {
           case "create_room": {
             RemoveFromQuickQueuesLocked(client.Id);
             LeaveRoomLocked(client);
-            var room = CreateRoomLocked(Str(msg, "format", "1v1"), Str(msg, "mapId", "cyber_arena"), client, false);
+            var room = CreateRoomLocked(Str(msg, "format", "1v1"), Str(msg, "mapId", "cyber_arena"), Str(msg, "weatherId", "clear"), client, false);
             AddMemberLocked(room, client, Str(msg, "name"), SanitizeStats(msg.ContainsKey("stats") ? msg["stats"] : null), SanitizeLoadout(msg.ContainsKey("loadout") ? msg["loadout"] : null));
             SendJson(client, new Dictionary<string, object> { { "type", "room_joined" }, { "room", SerializeRoom(room) } });
             break;
@@ -843,7 +911,7 @@ namespace BorderTriggerServer {
               SendJson(client, new Dictionary<string, object> { { "type", "error" }, { "message", "このルームはすでに対戦中です。" } });
               break;
             }
-            if (room.Members.Count >= room.TeamSize * 2) {
+            if (room.Members.Count >= room.TeamSize * room.Teams.Length) {
               SendJson(client, new Dictionary<string, object> { { "type", "error" }, { "message", "このルームは満員です。" } });
               break;
             }
@@ -866,11 +934,12 @@ namespace BorderTriggerServer {
           case "quick_match": {
             RemoveFromQuickQueuesLocked(client.Id);
             LeaveRoomLocked(client);
-            string fmt = FormatTeamSize(Str(msg, "format", "1v1")) == 3 ? "3v3" : FormatTeamSize(Str(msg, "format", "1v1")) == 2 ? "2v2" : "1v1";
+            string fmt = NormalizeFormat(Str(msg, "format", "1v1"));
             quickQueues[fmt].Add(new QuickItem {
               ClientId = client.Id,
               Name = SanitizeName(Str(msg, "name"), "AGENT-" + client.Seq),
               MapId = ValidMap(Str(msg, "mapId")),
+              WeatherId = ValidWeather(Str(msg, "weatherId")),
               Stats = SanitizeStats(msg.ContainsKey("stats") ? msg["stats"] : null),
               Loadout = SanitizeLoadout(msg.ContainsKey("loadout") ? msg["loadout"] : null),
               JoinedAt = DateTime.UtcNow,
@@ -881,7 +950,7 @@ namespace BorderTriggerServer {
           }
 
           case "quick_force_start":
-            foreach (var fmt in new[] { "2v2", "3v3" }) {
+            foreach (var fmt in new[] { "2v2", "3v3", "rank3", "rank4" }) {
               if (quickQueues[fmt].Any(q => q.ClientId == client.Id)) {
                 TryLaunchQuickLocked(fmt, true);
                 break;
@@ -911,7 +980,8 @@ namespace BorderTriggerServer {
             if (string.IsNullOrEmpty(client.RoomId) || !rooms.TryGetValue(client.RoomId, out room) || room.State != "lobby") break;
             var m = room.Members.FirstOrDefault(x => x.Id == client.Id);
             if (m == null) break;
-            string target = Str(msg, "team") == "B" ? "B" : "A";
+            string reqTeam = Str(msg, "team");
+            string target = room.Teams.Contains(reqTeam) ? reqTeam : room.Teams[0];
             if (m.Team != target && room.Members.Count(x => x.Team == target) < room.TeamSize) {
               m.Team = target;
               BroadcastRoomLocked(room, new Dictionary<string, object> { { "type", "room_update" }, { "room", SerializeRoom(room) } });
@@ -923,6 +993,14 @@ namespace BorderTriggerServer {
             Room room;
             if (string.IsNullOrEmpty(client.RoomId) || !rooms.TryGetValue(client.RoomId, out room) || room.State != "lobby" || room.HostId != client.Id) break;
             room.MapId = ValidMap(Str(msg, "mapId"));
+            BroadcastRoomLocked(room, new Dictionary<string, object> { { "type", "room_update" }, { "room", SerializeRoom(room) } });
+            break;
+          }
+
+          case "set_weather": {
+            Room room;
+            if (string.IsNullOrEmpty(client.RoomId) || !rooms.TryGetValue(client.RoomId, out room) || room.State != "lobby" || room.HostId != client.Id) break;
+            room.WeatherId = ValidWeather(Str(msg, "weatherId"));
             BroadcastRoomLocked(room, new Dictionary<string, object> { { "type", "room_update" }, { "room", SerializeRoom(room) } });
             break;
           }

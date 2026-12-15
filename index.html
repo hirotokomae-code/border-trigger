@@ -44,7 +44,7 @@
           <button type="button" id="btn-toggle-sound" class="btn-sound">🔊 音声 ON</button>
           <button type="button" id="btn-open-manual" class="btn-manual">? 説明書・操作ガイド</button>
           <span class="badge badge-cyan">3D TPS TACTICAL ARENA</span>
-          <span class="badge badge-dim">BUILD v1.4</span>
+          <span class="badge badge-dim">BUILD v2.0</span>
         </div>
       </header>
 
@@ -131,8 +131,13 @@
             </div>
 
             <div class="option-group">
-              <label class="option-label">バトルステージ</label>
+              <label class="option-label">バトルステージ（全4種）</label>
               <div id="map-selector" class="card-selector"></div>
+            </div>
+
+            <div class="option-group">
+              <label class="option-label">天候・視界ギミック</label>
+              <div id="weather-selector" class="card-selector card-selector-3"></div>
             </div>
 
             <div class="option-group">
@@ -149,7 +154,7 @@
             </div>
 
             <div class="option-group">
-              <label class="option-label">PvP 対戦人数（2v2/3v3は不足枠AI自動補充可）</label>
+              <label class="option-label">PvP 対戦形式（2v2/3v3/ランク戦は不足枠AI自動補充可）</label>
               <div id="pvp-format-selector" class="pvp-format-grid">
                 <button type="button" class="pvp-fmt-btn selected" data-format="1v1">
                   <strong>1vs1</strong>
@@ -162,6 +167,14 @@
                 <button type="button" class="pvp-fmt-btn" data-format="3v3">
                   <strong>3vs3</strong>
                   <span>最大6人+AI</span>
+                </button>
+                <button type="button" class="pvp-fmt-btn pvp-fmt-rank" data-format="rank3">
+                  <strong>ランク3部隊</strong>
+                  <span>三つ巴・Pt制</span>
+                </button>
+                <button type="button" class="pvp-fmt-btn pvp-fmt-rank" data-format="rank4">
+                  <strong>ランク4部隊</strong>
+                  <span>四つ巴・Pt制</span>
                 </button>
               </div>
             </div>
@@ -409,29 +422,19 @@
             <span id="lobby-format-badge" class="badge badge-cyan">1V1</span>
           </div>
         </div>
-        <div class="lobby-map-wrap">
-          <label for="lobby-map-select">ステージ</label>
-          <select id="lobby-map-select" class="slot-select"></select>
+        <div class="lobby-selectors-row">
+          <div class="lobby-map-wrap">
+            <label for="lobby-map-select">ステージ</label>
+            <select id="lobby-map-select" class="slot-select"></select>
+          </div>
+          <div class="lobby-map-wrap">
+            <label for="lobby-weather-select">天候・視界</label>
+            <select id="lobby-weather-select" class="slot-select"></select>
+          </div>
         </div>
       </header>
 
-      <div class="lobby-teams-grid">
-        <div class="lobby-team-col team-a-col">
-          <div class="lobby-team-head">
-            <span class="main-color">TEAM A（先攻側）</span>
-            <button type="button" id="btn-join-team-a" class="btn-chip">TEAM A へ</button>
-          </div>
-          <div id="lobby-team-a" class="lobby-member-list"></div>
-        </div>
-
-        <div class="lobby-team-col team-b-col">
-          <div class="lobby-team-head">
-            <span class="enemy-color">TEAM B（対抗側）</span>
-            <button type="button" id="btn-join-team-b" class="btn-chip">TEAM B へ</button>
-          </div>
-          <div id="lobby-team-b" class="lobby-member-list"></div>
-        </div>
-      </div>
+      <div id="lobby-teams-grid" class="lobby-teams-grid"></div>
 
       <!-- Own Loadout & Stats Editor inside Lobby -->
       <div class="lobby-loadout-card">
