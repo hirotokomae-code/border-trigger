@@ -13,6 +13,8 @@ export class TriggerSystem {
     this.effects = effects;
     this.events = events;
     this.projectiles = [];
+    this.escudos = [];
+    this.wireZones = [];
     this.pvpCallbacks = null;
   }
 
@@ -21,6 +23,15 @@ export class TriggerSystem {
       this.scene.remove(p.mesh);
     }
     this.projectiles = [];
+    for (const e of this.escudos) {
+      if (e.mesh) this.scene.remove(e.mesh);
+      if (e.solid) e.solid.destroyed = true;
+    }
+    this.escudos = [];
+    for (const w of this.wireZones) {
+      if (w.mesh) this.scene.remove(w.mesh);
+    }
+    this.wireZones = [];
   }
 
   /**
@@ -84,6 +95,14 @@ export class TriggerSystem {
     for (const h of hands) {
       const triggerId = fighter.getActiveTriggerId(h.hand);
       const def = getTriggerDef(triggerId);
+
+      // カメレオン（完全光学迷彩）起動中は他トリガーを一切使用不可（原作準拠ルール）
+      if (fighter.chameleonActive && triggerId !== 'chameleon') {
+        if (h.pressed && fighter.isPlayer && this.events) {
+          this.events.emit('banner', { text: 'カメレオン起動中は他トリガー併用不可！（解除してから使用）' });
+        }
+        continue;
+      }
 
       if (def.category === TRIGGER_CATEGORIES.DEFENSE) {
         if (h.pressed && fighter.shieldBrokenTimer > 0 && fighter.isPlayer && this.events) {
@@ -369,12 +388,43 @@ export class TriggerSystem {
   }
 
   /**
-   * アステロイド・ハウンドの射撃処理（分割連射モード / 一斉発射モード）
+   * アステロイド・ハウンド・メテオラ・バイパーの射撃処理
    */
   _handleShooter(fighter, h, def, dt, aimTargetPoint) {
     const mode = fighter.getShooterMode(def.id);
-    const isSalvo = mode && mode.id === 'salvo';
+    // バイパーは3種カーブモードすべてで短押し連射＆長押し斉射の両方を自然に使える
+    const isSalvo = !def.curved && mode && mode.id === 'salvo';
     const reloadMult = fighter.derived.reloadMult;
+
+    if (def.curved) {
+      // バイパー：短押し2連カーブ弾 / 長押し4連斉射カーブ弾
+      if (fighter.cooldowns[h.hand] > 0) {
+        fighter.charging[h.hand] = false;
+        fighter.chargeTime[h.hand] = 0;
+        fighter.chargeProgress[h.hand] = 0;
+        return;
+      }
+      const maxCharge = 0.45 / reloadMult;
+      if (h.pressed) {
+        fighter.charging[h.hand] = true;
+        fighter.chargeTime[h.hand] = 0;
+      }
+      if (fighter.charging[h.hand] && h.down) {
+        fighter.chargeTime[h.hand] += dt;
+        fighter.chargeProgress[h.hand] = Math.min(1, fighter.chargeTime[h.hand] / maxCharge);
+      }
+      if (fighter.charging[h.hand] && (h.released || !h.down)) {
+        const charged = fighter.chargeProgress[h.hand] >= 0.72;
+        const count = charged ? def.baseCubes + fighter.derived.bonusCubes : 2;
+        fighter.charging[h.hand] = false;
+        fighter.chargeTime[h.hand] = 0;
+        fighter.chargeProgress[h.hand] = 0;
+        if (this._fireCubes(fighter, h.hand, def, count, aimTargetPoint, charged, true)) {
+          fighter.cooldowns[h.hand] = (charged ? def.salvoCooldown : def.rapidCooldown) / reloadMult;
+        }
+      }
+      return;
+    }
 
     if (!isSalvo) {
       // 分割連射（押している間テンポよく単発・2連射）
@@ -545,6 +595,86 @@ export class TriggerSystem {
    */
   _handleOption(fighter, h, def, input, allFighters) {
     if (!h.pressed) return;
+
+    if (def.id === 'chameleon') {
+      if (!fighter.chameleonActive && !fighter.hasEnergy(10)) {
+        if (fighter.isPlayer && this.events) {
+          this.events.emit('banner', { text: 'エネルギー不足でカメレオンを起動できません！' });
+        }
+        return;
+      }
+      fighter.chameleonActive = !fighter.chameleonActive;
+      if (fighter.chameleonActive) {
+        fighter.shieldActive = false;
+        fighter.bagwormActive = false;
+      }
+      if (fighter.isPlayer && this.events) {
+        this.events.emit('banner', {
+          text: fighter.chameleonActive
+            ? 'カメレオン：完全光学迷彩 起動（他トリガー不可 / 8.5ENG/s）'
+            : 'カメレオン：光学迷彩 解除',
+        });
+        this.events.emit('sfx', { type: 'modeToggle' });
+      }
+      return;
+    }
+
+    if (def.id === 'escudo') {
+      if (fighter.cooldowns[h.hand] > 0) return;
+      if (!fighter.hasEnergy(def.trionCost)) {
+        if (fighter.isPlayer && this.events) {
+          this.events.emit('banner', { text: `エネルギー不足！（エスクード必要 ${def.trionCost} ENG）` });
+        }
+        return;
+      }
+      fighter.cooldowns[h.hand] = def.cooldown / fighter.derived.reloadMult;
+      fighter.consumeEnergy(def.trionCost);
+
+      const fwd = fighter.getForwardVector();
+      const spawnPos = fighter.position.clone().addScaledVector(fwd, 2.7);
+      this._spawnEscudoWall(fighter.id, fighter.team, spawnPos, fighter.yaw, def);
+      if (this.pvpCallbacks) {
+        this.pvpCallbacks.onAction({
+          actorId: fighter.id,
+          kind: 'escudo',
+          pos: [spawnPos.x, spawnPos.y, spawnPos.z],
+          yaw: fighter.yaw,
+        });
+      }
+      if (fighter.isPlayer && this.events) {
+        this.events.emit('sfx', { type: 'modeToggle' });
+        this.events.emit('banner', { text: 'エスクード：物理盾ウォール展開！' });
+      }
+      return;
+    }
+
+    if (def.id === 'spider') {
+      if (fighter.cooldowns[h.hand] > 0) return;
+      if (!fighter.hasEnergy(def.trionCost)) {
+        if (fighter.isPlayer && this.events) {
+          this.events.emit('banner', { text: `エネルギー不足！（スパイダー必要 ${def.trionCost} ENG）` });
+        }
+        return;
+      }
+      fighter.cooldowns[h.hand] = def.cooldown / fighter.derived.reloadMult;
+      fighter.consumeEnergy(def.trionCost);
+
+      const fwd = fighter.getForwardVector();
+      const centerPos = fighter.position.clone().addScaledVector(fwd, 2.0);
+      this._spawnSpiderZone(fighter.id, fighter.team, centerPos, def);
+      if (this.pvpCallbacks) {
+        this.pvpCallbacks.onAction({
+          actorId: fighter.id,
+          kind: 'spider',
+          pos: [centerPos.x, centerPos.y, centerPos.z],
+        });
+      }
+      if (fighter.isPlayer && this.events) {
+        this.events.emit('sfx', { type: 'grasshopper' });
+        this.events.emit('banner', { text: 'スパイダー：ワイヤー陣展開（敵減速 / 味方加速）' });
+      }
+      return;
+    }
 
     if (def.id === 'bagworm') {
       if (!fighter.bagwormActive && !fighter.hasEnergy(5)) {
@@ -826,6 +956,12 @@ export class TriggerSystem {
         });
       }
 
+      const viperMode = def.curved ? fighter.getShooterMode('viper') : null;
+      const curvePattern = viperMode ? viperMode.id : 'curve_right';
+      const curveTarget = def.curved
+        ? (aimTargetPoint ? aimTargetPoint.clone() : baseOrigin.clone().addScaledVector(baseDir, 28))
+        : null;
+
       const proj = new Projectile({
         owner: fighter,
         triggerId: def.id,
@@ -837,6 +973,9 @@ export class TriggerSystem {
         homing: def.homing,
         target: homingTarget,
         turnRate: fighter.derived.homingTurnRate,
+        curved: def.curved,
+        curvePattern,
+        curveTargetPos: curveTarget,
         explosive: def.explosive,
         blastRadius: def.blastRadius,
         selfDamageMult: def.selfDamageMult || 0,
@@ -851,6 +990,10 @@ export class TriggerSystem {
     }
 
     if (this.pvpCallbacks && netShots.length > 0) {
+      const viperMode = def.curved ? fighter.getShooterMode('viper') : null;
+      const ct = def.curved
+        ? (aimTargetPoint ? [aimTargetPoint.x, aimTargetPoint.y, aimTargetPoint.z] : null)
+        : null;
       this.pvpCallbacks.onAction({
         actorId: fighter.id,
         kind: 'shoot',
@@ -863,12 +1006,194 @@ export class TriggerSystem {
         homing: def.homing,
         targetId: homingTarget ? homingTarget.id : null,
         turnRate: fighter.derived.homingTurnRate,
+        curved: Boolean(def.curved),
+        curvePattern: viperMode ? viperMode.id : 'curve_right',
+        curveTargetPos: ct,
         explosive: def.explosive,
         blastRadius: def.blastRadius,
         color: def.color,
       });
     }
     return true;
+  }
+
+  _spawnEscudoWall(ownerId, team, pos, yaw, def) {
+    const maxActive = def.maxActive || 2;
+    const owned = this.escudos.filter((e) => e.ownerId === ownerId && !e.solid.destroyed);
+    while (owned.length >= maxActive) {
+      const oldest = owned.shift();
+      this._removeEscudo(oldest);
+    }
+
+    // 向きに応じてX幅・Z厚みをAABBへ整合させる（壁・足場兼用）
+    const alignX = Math.abs(Math.cos(yaw)) >= Math.abs(Math.sin(yaw));
+    const w = alignX ? 3.4 : 0.65;
+    const d = alignX ? 0.65 : 3.4;
+    const h = 2.85;
+    const baseY = Math.max(0, pos.y);
+
+    const meshGroup = new THREE.Group();
+    const slabGeo = new THREE.BoxGeometry(w, h, d);
+    const slabMat = new THREE.MeshStandardMaterial({
+      color: 0x0f2d4a,
+      emissive: new THREE.Color(0x1680b8),
+      emissiveIntensity: 0.45,
+      roughness: 0.35,
+      metalness: 0.55,
+    });
+    const slab = new THREE.Mesh(slabGeo, slabMat);
+    slab.castShadow = true;
+    slab.receiveShadow = true;
+    const edge = new THREE.LineSegments(
+      new THREE.EdgesGeometry(slabGeo),
+      new THREE.LineBasicMaterial({ color: 0x7ef0ff })
+    );
+    slab.add(edge);
+    meshGroup.add(slab);
+    meshGroup.position.set(pos.x, baseY + h * 0.5, pos.z);
+    meshGroup.scale.set(1, 0.05, 1);
+    this.scene.add(meshGroup);
+
+    const solid = {
+      minX: pos.x - w / 2,
+      maxX: pos.x + w / 2,
+      minY: baseY,
+      maxY: baseY + h,
+      minZ: pos.z - d / 2,
+      maxZ: pos.z + d / 2,
+      destructibleHp: def.wallHp || 180,
+      maxHp: def.wallHp || 180,
+      destroyed: false,
+      mesh: meshGroup,
+    };
+    this.physics.addSolid(solid);
+    this.escudos.push({
+      ownerId,
+      team,
+      solid,
+      mesh: meshGroup,
+      life: def.duration || 18,
+      riseT: 0,
+      baseY,
+      height: h,
+    });
+  }
+
+  _removeEscudo(entry) {
+    if (!entry) return;
+    entry.solid.destroyed = true;
+    if (entry.mesh) this.scene.remove(entry.mesh);
+    const idx = this.escudos.indexOf(entry);
+    if (idx >= 0) this.escudos.splice(idx, 1);
+  }
+
+  _spawnSpiderZone(ownerId, team, centerPos, def) {
+    const maxActive = def.maxActive || 3;
+    const owned = this.wireZones.filter((z) => z.ownerId === ownerId);
+    while (owned.length >= maxActive) {
+      const oldest = owned.shift();
+      this._removeWireZone(oldest);
+    }
+
+    const r = def.radius || 4.6;
+    const meshGroup = new THREE.Group();
+    meshGroup.position.set(centerPos.x, Math.max(0.05, centerPos.y), centerPos.z);
+
+    // 立体ワイヤー陣の張られた光線群（玉狛ワイヤー演出）
+    const wireMat = new THREE.LineBasicMaterial({
+      color: 0xd8b4fe,
+      transparent: true,
+      opacity: 0.78,
+    });
+    const pts = [];
+    for (let i = 0; i < 12; i++) {
+      const a1 = (i / 12) * Math.PI * 2;
+      const a2 = a1 + 1.85 + (i % 3) * 0.45;
+      const h1 = 0.25 + (i % 4) * 0.45;
+      const h2 = 0.35 + ((i + 2) % 4) * 0.45;
+      pts.push(
+        new THREE.Vector3(Math.cos(a1) * r, h1, Math.sin(a1) * r),
+        new THREE.Vector3(Math.cos(a2) * r, h2, Math.sin(a2) * r)
+      );
+    }
+    const lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
+    meshGroup.add(new THREE.LineSegments(lineGeo, wireMat));
+
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(r - 0.14, r, 28),
+      new THREE.MeshBasicMaterial({
+        color: 0xc084fc,
+        transparent: true,
+        opacity: 0.45,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.04;
+    meshGroup.add(ring);
+    this.scene.add(meshGroup);
+
+    this.wireZones.push({
+      ownerId,
+      team,
+      center: centerPos.clone(),
+      radius: r,
+      life: def.duration || 20,
+      mesh: meshGroup,
+    });
+  }
+
+  _removeWireZone(zone) {
+    if (!zone) return;
+    if (zone.mesh) this.scene.remove(zone.mesh);
+    const idx = this.wireZones.indexOf(zone);
+    if (idx >= 0) this.wireZones.splice(idx, 1);
+  }
+
+  /**
+   * エスクードのせり上がり＆寿命管理・スパイダーワイヤー陣の敵減速/味方加速を毎フレーム更新
+   */
+  updateDeployables(dt, fighters) {
+    for (let i = this.escudos.length - 1; i >= 0; i--) {
+      const e = this.escudos[i];
+      if (e.solid.destroyed) {
+        this.escudos.splice(i, 1);
+        continue;
+      }
+      e.riseT = Math.min(1, e.riseT + dt * 6.5);
+      const scaleY = 0.05 + 0.95 * (1 - Math.pow(1 - e.riseT, 3));
+      e.mesh.scale.set(1, scaleY, 1);
+      e.mesh.position.y = e.baseY + (e.height * scaleY) * 0.5;
+      e.life -= dt;
+      if (e.life <= 0) {
+        this._removeEscudo(e);
+      }
+    }
+
+    for (const f of fighters) {
+      f.wireSpeedMult = 1.0;
+    }
+    for (let i = this.wireZones.length - 1; i >= 0; i--) {
+      const z = this.wireZones[i];
+      z.life -= dt;
+      if (z.life <= 0) {
+        this._removeWireZone(z);
+        continue;
+      }
+      for (const f of fighters) {
+        if (!f.alive) continue;
+        const dx = f.position.x - z.center.x;
+        const dz = f.position.z - z.center.z;
+        if (dx * dx + dz * dz <= z.radius * z.radius && Math.abs(f.position.y - z.center.y) < 3.4) {
+          if (f.team === z.team) {
+            f.wireSpeedMult = Math.max(f.wireSpeedMult, 1.15);
+          } else {
+            f.wireSpeedMult = Math.min(f.wireSpeedMult, 0.58);
+          }
+        }
+      }
+    }
   }
 
   /**
@@ -942,6 +1267,16 @@ export class TriggerSystem {
       return;
     }
 
+    if (action.kind === 'escudo' && action.pos) {
+      this._spawnEscudoWall(actor.id, actor.team, new THREE.Vector3(...action.pos), action.yaw ?? actor.yaw, getTriggerDef('escudo'));
+      return;
+    }
+
+    if (action.kind === 'spider' && action.pos) {
+      this._spawnSpiderZone(actor.id, actor.team, new THREE.Vector3(...action.pos), getTriggerDef('spider'));
+      return;
+    }
+
     if (action.kind === 'shoot' && Array.isArray(action.shots)) {
       actor.model.triggerRecoil(action.hand || 'main');
       if (action.baseOrigin) {
@@ -952,6 +1287,7 @@ export class TriggerSystem {
         );
       }
       const target = action.targetId ? fighters.find((f) => f.id === action.targetId) : null;
+      const curveTarget = Array.isArray(action.curveTargetPos) ? new THREE.Vector3(...action.curveTargetPos) : null;
       for (const s of action.shots) {
         if (!s.o || !s.d) continue;
         const proj = new Projectile({
@@ -965,6 +1301,9 @@ export class TriggerSystem {
           homing: Boolean(action.homing),
           target,
           turnRate: action.turnRate || 3.2,
+          curved: Boolean(action.curved),
+          curvePattern: action.curvePattern || 'curve_right',
+          curveTargetPos: curveTarget,
           explosive: Boolean(action.explosive),
           blastRadius: action.blastRadius || 0,
           color: action.color || 0x38d9ff,
