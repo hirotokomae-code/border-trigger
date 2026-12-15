@@ -1,0 +1,955 @@
+import * as THREE from 'three';
+import { TEAMS } from '../config/constants.js';
+import { ProceduralTextures } from './ProceduralTextures.js';
+
+/**
+ * Bloom対応の高品質VFXシステム。
+ * 斬撃光トレイル・ソフトグロースプライト・動的フラッシュ光源プール・
+ * 緑ハニカム波紋・オレンジトリオン漏出・メテオラ爆炎・大迫力ベイルアウト演出を管理する。
+ */
+export class EffectsManager {
+  constructor(scene) {
+    this.scene = scene;
+    this.items = [];
+    this.cubeGeo = new THREE.BoxGeometry(0.14, 0.14, 0.14);
+    this.glowTex = ProceduralTextures.softGlowSprite();
+    this.dynamicLightsEnabled = true;
+
+    // 戦闘時の動的フラッシュ照明プール（2灯を使い回し、負荷を最小化）
+    this.lightPool = [];
+    for (let i = 0; i < 2; i++) {
+      const light = new THREE.PointLight(0x38d9ff, 0, 18, 1.8);
+      light.visible = false;
+      this.scene.add(light);
+      this.lightPool.push({ light, age: 0, life: 0, peak: 0 });
+    }
+    this._lightCursor = 0;
+  }
+
+  setDynamicLightsEnabled(enabled) {
+    this.dynamicLightsEnabled = Boolean(enabled);
+    if (!this.dynamicLightsEnabled) {
+      for (const slot of this.lightPool) {
+        slot.light.visible = false;
+        slot.light.intensity = 0;
+        slot.life = 0;
+      }
+    }
+  }
+
+  spawnDynamicLight(pos, color, intensity = 16, distance = 18, life = 0.18) {
+    if (!this.dynamicLightsEnabled) return;
+    const slot = this.lightPool[this._lightCursor % this.lightPool.length];
+    this._lightCursor++;
+    slot.light.position.copy(pos);
+    slot.light.color.setHex(color);
+    slot.light.distance = distance;
+    slot.light.intensity = intensity;
+    slot.light.visible = true;
+    slot.peak = intensity;
+    slot.age = 0;
+    slot.life = life;
+  }
+
+  clear() {
+    for (const item of this.items) {
+      this.scene.remove(item.mesh);
+      if (item.disposeGeo && item.mesh.geometry) item.mesh.geometry.dispose();
+    }
+    this.items = [];
+    for (const slot of this.lightPool) {
+      slot.light.visible = false;
+      slot.light.intensity = 0;
+      slot.life = 0;
+    }
+  }
+
+  /**
+   * 弧月・スコーピオンの多層発光斬撃トレイル＆粒子
+   */
+  spawnSlashArc(origin, yaw, pitch, range, arcDeg, color, isHeavy = false) {
+    const rad = (arcDeg * Math.PI) / 180;
+    const innerR = Math.max(0.42, range * (isHeavy ? 0.30 : 0.45));
+    const outerR = range * (isHeavy ? 1.15 : 0.98);
+    const tiltZ = (Math.random() - 0.5) * 0.55;
+
+    // 外殻発光アーク（彩度を保ちつつ白飛びさせないバランス）
+    const outerGeo = new THREE.RingGeometry(innerR, outerR, 24, 1, Math.PI * 0.5 - rad * 0.5, rad);
+    const outerMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(color).multiplyScalar(isHeavy ? 1.45 : 1.25),
+      transparent: true,
+      opacity: isHeavy ? 0.80 : 0.68,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const outerMesh = new THREE.Mesh(outerGeo, outerMat);
+    outerMesh.position.copy(origin);
+    outerMesh.rotation.order = 'YXZ';
+    outerMesh.rotation.y = yaw;
+    outerMesh.rotation.x = -Math.PI / 2 + pitch * 0.35;
+    outerMesh.rotation.z = tiltZ;
+    this.scene.add(outerMesh);
+
+    this.items.push({
+      mesh: outerMesh,
+      age: 0,
+      life: isHeavy ? 0.38 : 0.24,
+      disposeGeo: true,
+      update: (it, _dt, t) => {
+        const s = 0.88 + t * (isHeavy ? 0.55 : 0.32);
+        it.mesh.scale.setScalar(s);
+        it.mesh.material.opacity = (1 - t) * (isHeavy ? 0.92 : 0.78);
+      },
+    });
+
+    // 白熱コア刃エッジ（スラッシュの鋭さを演出）
+    const coreGeo = new THREE.RingGeometry(outerR * 0.88, outerR * 1.0, 24, 1, Math.PI * 0.5 - rad * 0.46, rad * 0.92);
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0xcffafe).multiplyScalar(1.45),
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const coreMesh = new THREE.Mesh(coreGeo, coreMat);
+    coreMesh.position.copy(origin);
+    coreMesh.rotation.copy(outerMesh.rotation);
+    this.scene.add(coreMesh);
+
+    this.items.push({
+      mesh: coreMesh,
+      age: 0,
+      life: isHeavy ? 0.28 : 0.16,
+      disposeGeo: true,
+      update: (it, _dt, t) => {
+        it.mesh.scale.setScalar(0.92 + t * 0.45);
+        it.mesh.material.opacity = (1 - t) * 0.95;
+      },
+    });
+
+    // 斬撃軌道に沿って飛び散る光の粒子
+    const fwd = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+    const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+    const moteCount = isHeavy ? 12 : 6;
+    for (let i = 0; i < moteCount; i++) {
+      const a = (i / Math.max(1, moteCount - 1) - 0.5) * rad;
+      const p = origin
+        .clone()
+        .addScaledVector(fwd, Math.cos(a) * range * 0.85)
+        .addScaledVector(right, Math.sin(a) * range * 0.85);
+      p.y += (Math.random() - 0.5) * 0.4;
+      this._spawnSingleMote(p, color, 0.28 + Math.random() * 0.15, 0.75);
+    }
+  }
+
+  _spawnSingleMote(pos, color, life = 0.35, scale = 0.7) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(color).multiplyScalar(1.8),
+      transparent: true,
+      opacity: 0.95,
+      toneMapped: false,
+    });
+    const mesh = new THREE.Mesh(this.cubeGeo, mat);
+    mesh.position.copy(pos);
+    mesh.scale.setScalar(scale);
+    const vel = new THREE.Vector3(
+      (Math.random() - 0.5) * 4.5,
+      Math.random() * 2.8 + 0.5,
+      (Math.random() - 0.5) * 4.5
+    );
+    this.scene.add(mesh);
+    this.items.push({
+      mesh,
+      vel,
+      age: 0,
+      life,
+      update: (it, dt, t) => {
+        it.mesh.position.addScaledVector(it.vel, dt);
+        it.mesh.rotation.x += 9 * dt;
+        it.mesh.rotation.y += 7 * dt;
+        it.mesh.scale.setScalar(Math.max(0.05, scale * (1 - t)));
+        it.mesh.material.opacity = 1 - t;
+      },
+    });
+  }
+
+  /**
+   * 高速ステップ時のバーストリング
+   */
+  spawnStepBurst(pos, team) {
+    const color = team === TEAMS.ALLY ? 0x34f5a8 : 0xff6b81;
+    const geo = new THREE.RingGeometry(0.25, 0.58, 18);
+    const mat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(color).multiplyScalar(1.8),
+      transparent: true,
+      opacity: 0.88,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.copy(pos);
+    mesh.rotation.x = -Math.PI / 2;
+    this.scene.add(mesh);
+
+    this.items.push({
+      mesh,
+      age: 0,
+      life: 0.30,
+      disposeGeo: true,
+      update: (it, _dt, t) => {
+        it.mesh.scale.setScalar(1 + t * 2.5);
+        it.mesh.material.opacity = (1 - t) * 0.85;
+      },
+    });
+  }
+
+  /**
+   * ステップ／スラスター時の半透明シルエット残像メッシュ
+   */
+  spawnAfterimage(pos, yaw, team, isThruster = false) {
+    const color = isThruster ? 0x38d9ff : team === TEAMS.ALLY ? 0x26e29c : 0xff4d6d;
+    const group = new THREE.Group();
+    const mat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(color).multiplyScalar(1.25),
+      transparent: true,
+      opacity: isThruster ? 0.52 : 0.36,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.18, 0.55, 4, 8), mat);
+    torso.position.y = 1.18;
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 6), mat);
+    head.position.y = 1.66;
+    group.add(torso, head);
+    group.position.copy(pos);
+    group.rotation.y = yaw;
+    this.scene.add(group);
+
+    this.items.push({
+      mesh: group,
+      age: 0,
+      life: isThruster ? 0.30 : 0.22,
+      update: (it, _dt, t) => {
+        mat.opacity = (1 - t) * (isThruster ? 0.52 : 0.36);
+        it.mesh.scale.setScalar(1 + t * 0.08);
+      },
+    });
+  }
+
+  /**
+   * レイガスト「スラスター」の青白いジェット噴射炎＆光条バーニア演出
+   */
+  spawnThrusterJet(pos, moveDir, lightBurst = false) {
+    if (!lightBurst) {
+      this.spawnDynamicLight(pos, 0x38d9ff, 22, 16, 0.22);
+    }
+
+    const backDir = moveDir.clone().negate().normalize();
+    const count = lightBurst ? 3 : 9;
+    for (let i = 0; i < count; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(i % 2 === 0 ? 0x38d9ff : 0xe0f8ff).multiplyScalar(1.55),
+        transparent: true,
+        opacity: 0.9,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const mesh = new THREE.Mesh(this.cubeGeo, mat);
+      mesh.position.set(
+        pos.x + (Math.random() - 0.5) * 0.55,
+        pos.y + (Math.random() - 0.5) * 0.55,
+        pos.z + (Math.random() - 0.5) * 0.55
+      );
+      mesh.scale.set(0.55, 0.55, 1.8);
+      mesh.lookAt(mesh.position.clone().add(backDir));
+      const vel = backDir
+        .clone()
+        .multiplyScalar(12 + Math.random() * 10)
+        .add(new THREE.Vector3((Math.random() - 0.5) * 3, (Math.random() - 0.5) * 3, (Math.random() - 0.5) * 3));
+      this.scene.add(mesh);
+
+      this.items.push({
+        mesh,
+        vel,
+        age: 0,
+        life: 0.24 + Math.random() * 0.12,
+        update: (it, dt, t) => {
+          it.mesh.position.addScaledVector(it.vel, dt);
+          it.mesh.material.opacity = (1 - t) * 0.9;
+          it.mesh.scale.setScalar(Math.max(0.1, 1 - t * 0.8));
+        },
+      });
+    }
+  }
+
+  /**
+   * ハウンド追尾弾の曲線軌道に残る黄金色の光の軌跡ドット
+   */
+  spawnHoundTrailDot(pos, color = 0xffb84d) {
+    const mat = new THREE.SpriteMaterial({
+      map: this.glowTex,
+      color: new THREE.Color(color).multiplyScalar(1.35),
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const sp = new THREE.Sprite(mat);
+    sp.position.copy(pos);
+    sp.scale.set(0.32, 0.32, 1);
+    this.scene.add(sp);
+
+    this.items.push({
+      mesh: sp,
+      age: 0,
+      life: 0.26,
+      update: (it, _dt, t) => {
+        const s = 0.32 * (1 - t * 0.75);
+        it.mesh.scale.set(s, s, 1);
+        it.mesh.material.opacity = (1 - t) * 0.72;
+      },
+    });
+  }
+
+  /**
+   * グラスホッパー：鮮烈な黄緑色に発光する六角形ジャンプパッド＆拡散波紋
+   */
+  spawnGrasshopperPad(pos) {
+    this.spawnDynamicLight(pos, 0x84ff2e, 14, 10, 0.25);
+
+    const group = new THREE.Group();
+    const padGeo = new THREE.CylinderGeometry(0.95, 0.95, 0.06, 6);
+    const padMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0x84ff2e).multiplyScalar(1.35),
+      transparent: true,
+      opacity: 0.76,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false,
+    });
+    const edge = new THREE.LineSegments(
+      new THREE.EdgesGeometry(padGeo),
+      new THREE.LineBasicMaterial({ color: 0xeeffbf })
+    );
+    const waveRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.92, 1.15, 6),
+      new THREE.MeshBasicMaterial({
+        color: new THREE.Color(0xb6ff4d).multiplyScalar(1.4),
+        transparent: true,
+        opacity: 0.9,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    waveRing.rotation.x = -Math.PI / 2;
+    group.add(new THREE.Mesh(padGeo, padMat), edge, waveRing);
+    group.position.copy(pos);
+    this.scene.add(group);
+
+    this.items.push({
+      mesh: group,
+      age: 0,
+      life: 0.65,
+      update: (it, dt, t) => {
+        it.mesh.rotation.y += 2.6 * dt;
+        waveRing.scale.setScalar(1 + t * 2.2);
+        waveRing.material.opacity = (1 - t) * 0.9;
+        padMat.opacity = (1 - t) * 0.76;
+      },
+    });
+  }
+
+  /**
+   * メテオラ：巨大な光のドーム爆発＋衝撃波リング＋上昇する爆煙パーティクル
+   */
+  spawnExplosion(center, radius = 5.4) {
+    this.spawnDynamicLight(center, 0xff2a6d, 38, 28, 0.40);
+
+    // 半球ドーム状の高輝度エネルギー爆発
+    const domeGeo = new THREE.SphereGeometry(0.6, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.65);
+    const domeMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0xe11d48).multiplyScalar(1.55),
+      transparent: true,
+      opacity: 0.80,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const dome = new THREE.Mesh(domeGeo, domeMat);
+    dome.position.set(center.x, Math.max(0.05, center.y - 0.5), center.z);
+    this.scene.add(dome);
+
+    this.items.push({
+      mesh: dome,
+      age: 0,
+      life: 0.48,
+      disposeGeo: true,
+      update: (it, _dt, t) => {
+        const s = 0.8 + t * (radius / 0.6);
+        it.mesh.scale.setScalar(s);
+        it.mesh.material.opacity = (1 - t) * 0.8;
+      },
+    });
+
+    // 衝撃波リング
+    const ringGeo = new THREE.RingGeometry(0.4, 0.95, 28);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0xff9e4d).multiplyScalar(1.6),
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.position.set(center.x, Math.max(0.15, center.y), center.z);
+    ring.rotation.x = -Math.PI / 2;
+    this.scene.add(ring);
+
+    this.items.push({
+      mesh: ring,
+      age: 0,
+      life: 0.50,
+      disposeGeo: true,
+      update: (it, _dt, t) => {
+        it.mesh.scale.setScalar(1 + t * radius * 1.25);
+        it.mesh.material.opacity = (1 - t) * 0.9;
+      },
+    });
+
+    // 上昇する爆煙パーティクル（ソフトグロースプライト）
+    for (let i = 0; i < 8; i++) {
+      const smokeMat = new THREE.SpriteMaterial({
+        map: this.glowTex,
+        color: i % 2 === 0 ? 0x5c2434 : 0xff7b4d,
+        transparent: true,
+        opacity: 0.65,
+        depthWrite: false,
+      });
+      const smoke = new THREE.Sprite(smokeMat);
+      smoke.position.set(
+        center.x + (Math.random() - 0.5) * 2.4,
+        center.y + Math.random() * 1.2,
+        center.z + (Math.random() - 0.5) * 2.4
+      );
+      const baseS = 1.6 + Math.random() * 1.6;
+      smoke.scale.set(baseS, baseS, 1);
+      const vy = 2.6 + Math.random() * 3.0;
+      this.scene.add(smoke);
+      this.items.push({
+        mesh: smoke,
+        age: 0,
+        life: 0.72 + Math.random() * 0.28,
+        update: (it, dt, t) => {
+          it.mesh.position.y += vy * dt;
+          const s = baseS * (1 + t * 1.1);
+          it.mesh.scale.set(s, s, 1);
+          it.mesh.material.opacity = (1 - t) * 0.65;
+        },
+      });
+    }
+
+    this.spawnHitSpark(center, 0xff4d79, 14);
+  }
+
+  /**
+   * 旋空弧月：超長リーチ（15m級）の伸長エネルギー刃＋扇状巨大光波
+   */
+  spawnSenkuSlash(origin, yaw, pitch, range = 15.5, arcDeg = 85) {
+    this.spawnDynamicLight(origin, 0x38e8ff, 26, 24, 0.28);
+    this.spawnSlashArc(origin, yaw, pitch, range, arcDeg, 0x38e8ff, true);
+
+    const beamGeo = new THREE.BoxGeometry(0.32, 0.24, range);
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0xe6fbff).multiplyScalar(2.4),
+      transparent: true,
+      opacity: 0.96,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const beam = new THREE.Mesh(beamGeo, beamMat);
+    const fwd = new THREE.Vector3(-Math.sin(yaw), Math.sin(pitch) * 0.3, -Math.cos(yaw)).normalize();
+    beam.position.copy(origin).addScaledVector(fwd, range * 0.5);
+    beam.rotation.order = 'YXZ';
+    beam.rotation.y = yaw;
+    this.scene.add(beam);
+
+    this.items.push({
+      mesh: beam,
+      age: 0,
+      life: 0.40,
+      disposeGeo: true,
+      update: (it, _dt, t) => {
+        it.mesh.scale.set(1 + t * 3.0, 1 - t * 0.65, 1);
+        it.mesh.material.opacity = (1 - t) * 0.96;
+      },
+    });
+  }
+
+  /**
+   * アイビス狙撃ビーム：極太の高エネルギー貫通ビーム＋白熱芯
+   */
+  spawnSniperBeam(from, to, color = 0xf43f5e) {
+    const dist = from.distanceTo(to);
+    if (dist < 0.1) return;
+
+    const createRay = (radius, col, mult, life) => {
+      const geo = new THREE.CylinderGeometry(radius, radius, dist, 8);
+      geo.rotateX(Math.PI / 2);
+      const mat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(col).multiplyScalar(mult),
+        transparent: true,
+        opacity: 0.96,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.copy(from).lerp(to, 0.5);
+      mesh.lookAt(to);
+      this.scene.add(mesh);
+
+      this.items.push({
+        mesh,
+        age: 0,
+        life,
+        disposeGeo: true,
+        update: (it, _dt, t) => {
+          const w = Math.max(0.04, 1 - t);
+          it.mesh.scale.set(w, w, 1);
+          it.mesh.material.opacity = (1 - t) * 0.96;
+        },
+      });
+    };
+
+    createRay(0.22, color, 1.55, 0.42);
+    createRay(0.08, 0xffffff, 1.85, 0.28);
+  }
+
+  /**
+   * 射撃時のシャープなマズルフラッシュ（ソフトグロースプライト＋一瞬の動的照り返し）
+   */
+  spawnMuzzleFlash(pos, color = 0x38d9ff, scale = 1.0) {
+    this.spawnDynamicLight(pos, color, 12 * scale, 12, 0.10);
+
+    const mat = new THREE.SpriteMaterial({
+      map: this.glowTex,
+      color: new THREE.Color(color).multiplyScalar(1.35),
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.position.copy(pos);
+    const baseS = 0.65 * scale;
+    sprite.scale.set(baseS, baseS, 1);
+    this.scene.add(sprite);
+
+    this.items.push({
+      mesh: sprite,
+      age: 0,
+      life: 0.10,
+      update: (it, _dt, t) => {
+        const s = baseS * (1 + t * 0.85);
+        it.mesh.scale.set(s, s, 1);
+        it.mesh.material.opacity = (1 - t) * 0.92;
+      },
+    });
+  }
+
+  /**
+   * ヒット時の高輝度トリオンキューブ＆火花スパーク
+   */
+  spawnHitSpark(pos, color = 0x38d9ff, count = 8) {
+    for (let i = 0; i < count; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(color).multiplyScalar(1.38),
+        transparent: true,
+        opacity: 0.95,
+        toneMapped: false,
+      });
+      const mesh = new THREE.Mesh(this.cubeGeo, mat);
+      mesh.position.copy(pos);
+      const vel = new THREE.Vector3(
+        (Math.random() - 0.5) * 11,
+        Math.random() * 5.5 + 1.8,
+        (Math.random() - 0.5) * 11
+      );
+      this.scene.add(mesh);
+      this.items.push({
+        mesh,
+        vel,
+        age: 0,
+        life: 0.32 + Math.random() * 0.18,
+        update: (it, dt, t) => {
+          it.vel.y -= 17 * dt;
+          it.mesh.position.addScaledVector(it.vel, dt);
+          it.mesh.rotation.x += 10 * dt;
+          it.mesh.rotation.y += 8 * dt;
+          it.mesh.scale.setScalar(Math.max(0.05, 1 - t));
+          it.mesh.material.opacity = 1 - t;
+        },
+      });
+    }
+  }
+
+  /**
+   * 緑ハニカムシールド被弾時の二重六角形リップル波紋
+   */
+  spawnShieldBlock(pos, color = 0x22ff88, lookTarget = null) {
+    for (let ringIdx = 0; ringIdx < 2; ringIdx++) {
+      const geo = new THREE.RingGeometry(0.16 + ringIdx * 0.12, 0.28 + ringIdx * 0.12, 6);
+      const mat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(ringIdx === 0 ? 0xa7ffcf : color).multiplyScalar(2.0),
+        transparent: true,
+        opacity: 0.94,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.copy(pos);
+      if (lookTarget) mesh.lookAt(lookTarget);
+      else mesh.lookAt(pos.x, pos.y + 0.4, pos.z + 5);
+      this.scene.add(mesh);
+
+      this.items.push({
+        mesh,
+        age: 0,
+        life: 0.28 + ringIdx * 0.10,
+        disposeGeo: true,
+        update: (it, dt, t) => {
+          it.mesh.scale.setScalar(1 + t * (3.2 + ringIdx * 1.4));
+          it.mesh.rotation.z += dt * (ringIdx === 0 ? 3.5 : -2.5);
+          it.mesh.material.opacity = (1 - t) * 0.92;
+        },
+      });
+    }
+  }
+
+  /**
+   * HP30%以下のトリオン漏出（視認性の高いオレンジ／アンバーの発光キューブ）
+   */
+  spawnTrionLeak(pos) {
+    for (let i = 0; i < 2; i++) {
+      const isCore = i === 0;
+      const mat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(isCore ? 0xff8c2b : 0xffbd4a).multiplyScalar(1.35),
+        transparent: true,
+        opacity: 0.9,
+        toneMapped: false,
+      });
+      const mesh = new THREE.Mesh(this.cubeGeo, mat);
+      mesh.position.set(
+        pos.x + (Math.random() - 0.5) * 0.72,
+        pos.y + (Math.random() - 0.35) * 0.8,
+        pos.z + (Math.random() - 0.5) * 0.72
+      );
+      const baseScale = isCore ? 0.55 : 0.9;
+      mesh.scale.setScalar(baseScale);
+      const vel = new THREE.Vector3(
+        (Math.random() - 0.5) * 1.8,
+        1.5 + Math.random() * 2.1,
+        (Math.random() - 0.5) * 1.8
+      );
+      this.scene.add(mesh);
+
+      this.items.push({
+        mesh,
+        vel,
+        age: 0,
+        life: 0.55 + Math.random() * 0.25,
+        update: (it, dt, t) => {
+          it.mesh.position.addScaledVector(it.vel, dt);
+          it.mesh.rotation.y += 5 * dt;
+          it.mesh.rotation.x += 3 * dt;
+          it.mesh.material.opacity = (1 - t) * 0.88;
+          it.mesh.scale.setScalar(baseScale * (1 - t * 0.65));
+        },
+      });
+    }
+  }
+
+  /**
+   * バッグワーム起動時のデジタルクローキング粒子
+   */
+  spawnCloakParticle(pos) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0x9b6dff).multiplyScalar(1.6),
+      transparent: true,
+      opacity: 0.72,
+      toneMapped: false,
+    });
+    const mesh = new THREE.Mesh(this.cubeGeo, mat);
+    mesh.position.set(
+      pos.x + (Math.random() - 0.5) * 0.85,
+      pos.y + (Math.random() - 0.5) * 1.1,
+      pos.z + (Math.random() - 0.5) * 0.85
+    );
+    mesh.scale.set(0.55, 0.25, 0.55);
+    this.scene.add(mesh);
+
+    this.items.push({
+      mesh,
+      age: 0,
+      life: 0.42,
+      update: (it, dt, t) => {
+        it.mesh.position.y += 1.2 * dt;
+        it.mesh.material.opacity = (1 - t) * 0.72;
+      },
+    });
+  }
+
+  /**
+   * 破壊可能な遮蔽物が崩れるデブリ演出
+   */
+  spawnWallShatter(center, color = 0x94a3b8) {
+    for (let i = 0; i < 18; i++) {
+      const mat = new THREE.MeshStandardMaterial({
+        color,
+        emissive: 0xff8833,
+        emissiveIntensity: 0.55,
+        transparent: true,
+        opacity: 1,
+      });
+      const mesh = new THREE.Mesh(this.cubeGeo, mat);
+      mesh.scale.setScalar(2.4 + Math.random() * 1.8);
+      mesh.position.set(
+        center.x + (Math.random() - 0.5) * 2.2,
+        center.y + (Math.random() - 0.5) * 1.6,
+        center.z + (Math.random() - 0.5) * 2.2
+      );
+      const vel = new THREE.Vector3(
+        (Math.random() - 0.5) * 13,
+        3.5 + Math.random() * 8.5,
+        (Math.random() - 0.5) * 13
+      );
+      this.scene.add(mesh);
+
+      this.items.push({
+        mesh,
+        vel,
+        age: 0,
+        life: 0.85 + Math.random() * 0.35,
+        update: (it, dt, t) => {
+          it.vel.y -= 20 * dt;
+          it.mesh.position.addScaledVector(it.vel, dt);
+          if (it.mesh.position.y < 0.2) {
+            it.mesh.position.y = 0.2;
+            it.vel.y *= -0.35;
+          }
+          it.mesh.rotation.x += 6 * dt;
+          it.mesh.rotation.z += 5 * dt;
+          it.mesh.material.opacity = 1 - t;
+        },
+      });
+    }
+  }
+
+  /**
+   * 大迫力ベイルアウト（緊急脱出）演出：
+   * 1) 粉砕された無数の光粒子が螺旋を描いて上空へ高速吸い上げ
+   * 2) 二重発光光柱が天空へ貫通
+   * 3) 上空に輝くベイルアウト・ゲートリングが開く
+   */
+  spawnBailOut(pos, team) {
+    const color = team === TEAMS.ALLY ? 0x38e8ff : 0xff6b8b;
+    this.spawnDynamicLight(new THREE.Vector3(pos.x, pos.y + 3, pos.z), color, 42, 32, 0.75);
+
+    // 1. 中心の白熱光柱
+    const coreGeo = new THREE.CylinderGeometry(0.28, 0.72, 54, 16, 1, true);
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0xffffff).multiplyScalar(2.4),
+      transparent: true,
+      opacity: 0.96,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const corePillar = new THREE.Mesh(coreGeo, coreMat);
+    corePillar.position.set(pos.x, 27, pos.z);
+    this.scene.add(corePillar);
+
+    this.items.push({
+      mesh: corePillar,
+      age: 0,
+      life: 1.65,
+      disposeGeo: true,
+      update: (it, _dt, t) => {
+        const radial = t < 0.16 ? 0.4 + t * 5 : Math.max(0.03, 1.2 * (1 - (t - 0.16) / 0.84));
+        it.mesh.scale.set(radial, 1, radial);
+        it.mesh.material.opacity = Math.max(0, 1 - t * 0.95);
+      },
+    });
+
+    // 外殻オーラ光柱
+    const auraGeo = new THREE.CylinderGeometry(0.75, 1.45, 54, 16, 1, true);
+    const auraMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(color).multiplyScalar(1.8),
+      transparent: true,
+      opacity: 0.55,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const auraPillar = new THREE.Mesh(auraGeo, auraMat);
+    auraPillar.position.set(pos.x, 27, pos.z);
+    this.scene.add(auraPillar);
+
+    this.items.push({
+      mesh: auraPillar,
+      age: 0,
+      life: 1.5,
+      disposeGeo: true,
+      update: (it, dt, t) => {
+        it.mesh.rotation.y += dt * 4;
+        const radial = t < 0.2 ? 0.6 + t * 3.5 : Math.max(0.05, 1.3 * (1 - (t - 0.2) / 0.8));
+        it.mesh.scale.set(radial, 1, radial);
+        it.mesh.material.opacity = (1 - t) * 0.55;
+      },
+    });
+
+    // 2. 地面の衝撃リング＆上空のベイルアウト・ゲートリング
+    const groundRingGeo = new THREE.RingGeometry(0.5, 1.3, 28);
+    const groundRingMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(color).multiplyScalar(2.0),
+      transparent: true,
+      opacity: 0.95,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const groundRing = new THREE.Mesh(groundRingGeo, groundRingMat);
+    groundRing.position.set(pos.x, pos.y + 0.16, pos.z);
+    groundRing.rotation.x = -Math.PI / 2;
+    this.scene.add(groundRing);
+
+    this.items.push({
+      mesh: groundRing,
+      age: 0,
+      life: 1.1,
+      disposeGeo: true,
+      update: (it, _dt, t) => {
+        it.mesh.scale.setScalar(1 + t * 6.0);
+        it.mesh.material.opacity = (1 - t) * 0.92;
+      },
+    });
+
+    const skyGateGeo = new THREE.RingGeometry(2.2, 3.3, 6);
+    const skyGateMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(color).multiplyScalar(2.2),
+      transparent: true,
+      opacity: 0.95,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const skyGate = new THREE.Mesh(skyGateGeo, skyGateMat);
+    skyGate.position.set(pos.x, 30, pos.z);
+    skyGate.rotation.x = Math.PI / 2;
+    this.scene.add(skyGate);
+
+    this.items.push({
+      mesh: skyGate,
+      age: 0,
+      life: 1.65,
+      disposeGeo: true,
+      update: (it, dt, t) => {
+        it.mesh.rotation.z += dt * 2.8;
+        const s = t < 0.25 ? t * 4.5 : 1.125 + (t - 0.25) * 0.8;
+        it.mesh.scale.setScalar(Math.max(0.1, s));
+        it.mesh.material.opacity = t < 0.7 ? 0.95 : (1 - (t - 0.7) / 0.3) * 0.95;
+      },
+    });
+
+    // 3. 粉々になって螺旋状に空へ吸い上げられる42個の光粒子
+    for (let i = 0; i < 42; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(i % 3 === 0 ? 0xffffff : color).multiplyScalar(2.0),
+        transparent: true,
+        opacity: 0.96,
+        toneMapped: false,
+      });
+      const shard = new THREE.Mesh(this.cubeGeo, mat);
+      const startAngle = (i / 42) * Math.PI * 2 + Math.random() * 0.5;
+      const startRadius = 0.25 + Math.random() * 1.15;
+      const startY = pos.y + Math.random() * 1.9;
+      shard.position.set(
+        pos.x + Math.cos(startAngle) * startRadius,
+        startY,
+        pos.z + Math.sin(startAngle) * startRadius
+      );
+      const riseSpeed = 16 + Math.random() * 24;
+      const spinSpeed = (Math.random() < 0.5 ? 1 : -1) * (4 + Math.random() * 4);
+      const sc = 0.7 + Math.random() * 1.1;
+      shard.scale.setScalar(sc);
+      this.scene.add(shard);
+
+      this.items.push({
+        mesh: shard,
+        age: 0,
+        life: 1.2 + Math.random() * 0.48,
+        update: (it, dt, t) => {
+          const ang = startAngle + it.age * spinSpeed;
+          const r = startRadius * (1 - t * 0.72);
+          it.mesh.position.x = pos.x + Math.cos(ang) * r;
+          it.mesh.position.z = pos.z + Math.sin(ang) * r;
+          it.mesh.position.y += riseSpeed * (0.6 + t * 1.2) * dt;
+          it.mesh.rotation.y += 9 * dt;
+          it.mesh.rotation.x += 7 * dt;
+          it.mesh.scale.setScalar(Math.max(0.06, sc * (1 - t * 0.75)));
+          it.mesh.material.opacity = 1 - t;
+        },
+      });
+    }
+  }
+
+  update(dt) {
+    // 動的フラッシュ光源の減衰更新
+    for (const slot of this.lightPool) {
+      if (slot.life > 0) {
+        slot.age += dt;
+        const t = Math.min(1, slot.age / slot.life);
+        slot.light.intensity = slot.peak * (1 - t) * (1 - t);
+        if (slot.age >= slot.life) {
+          slot.life = 0;
+          slot.light.visible = false;
+          slot.light.intensity = 0;
+        }
+      }
+    }
+
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const it = this.items[i];
+      it.age += dt;
+      const t = Math.min(1, it.age / it.life);
+      if (it.update) it.update(it, dt, t);
+      if (it.age >= it.life) {
+        this.scene.remove(it.mesh);
+        if (it.disposeGeo && it.mesh.geometry) it.mesh.geometry.dispose();
+        if (it.mesh.material) it.mesh.material.dispose();
+        this.items.splice(i, 1);
+      }
+    }
+  }
+}
