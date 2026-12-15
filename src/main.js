@@ -6,6 +6,7 @@ import { SetupUI } from './ui/SetupUI.js';
 import { LobbyUI } from './ui/LobbyUI.js';
 import { BattleHUD } from './ui/BattleHUD.js';
 import { ResultUI } from './ui/ResultUI.js';
+import { TouchControlsUI } from './ui/TouchControlsUI.js';
 
 /**
  * アプリケーションエントリーポイント。
@@ -116,9 +117,16 @@ function bootstrap() {
   // オンライン接続開始（オフライン時でもCPU戦はそのまま遊べる）
   net.connect();
 
-  // Pointer Lock 解除時の一時停止メニュー連携
-  input.onLockChange = (locked) => {
+  // スマホ・タブレット向け仮想タッチ操作UI（端末自動判定＋設定で手動切替可）
+  const touchControls = new TouchControlsUI(input, () => {
     if (engine.mode === 'playing') {
+      engine.setPaused(!engine.paused);
+    }
+  });
+
+  // Pointer Lock 解除時の一時停止メニュー連携（タッチモード時は無効化）
+  input.onLockChange = (locked) => {
+    if (engine.mode === 'playing' && !input.touchMode) {
       engine.setPaused(!locked);
     }
   };
@@ -137,7 +145,9 @@ function bootstrap() {
 
   hud.btnResume.addEventListener('click', () => {
     engine.setPaused(false);
-    input.requestPointerLock();
+    if (!input.touchMode) {
+      input.requestPointerLock();
+    }
   });
 
   hud.btnBackSetup.addEventListener('click', () => {
@@ -160,6 +170,23 @@ function bootstrap() {
       const mult = parseFloat(sensSlider.value) || 1.0;
       engine.mouseSensitivity = 0.0023 * mult;
       sensVal.textContent = `${mult.toFixed(1)}x`;
+    });
+  }
+
+  const touchToggle = document.getElementById('touch-ui-toggle');
+  const syncTouchToggleLabel = (on) => {
+    if (!touchToggle) return;
+    touchToggle.checked = on;
+    const labelSpan = touchToggle.parentElement?.querySelector('span');
+    if (labelSpan) {
+      labelSpan.textContent = `スマホ・タッチ仮想パッド（${on ? 'ON' : 'OFF'}）`;
+    }
+  };
+  syncTouchToggleLabel(touchControls.enabled);
+  if (touchToggle) {
+    touchToggle.addEventListener('change', () => {
+      touchControls.setEnabled(touchToggle.checked, true);
+      syncTouchToggleLabel(touchToggle.checked);
     });
   }
 
@@ -255,9 +282,9 @@ function bootstrap() {
     }
   });
 
-  // キャンバス直接クリックでPointer Lock再取得（戦闘中のみ）
+  // キャンバス直接クリックでPointer Lock再取得（戦闘中・PC操作時のみ）
   container.addEventListener('click', () => {
-    if (engine.mode === 'playing' && !input.isPointerLocked) {
+    if (engine.mode === 'playing' && !input.touchMode && !input.isPointerLocked) {
       engine.setPaused(false);
       input.requestPointerLock();
     }
