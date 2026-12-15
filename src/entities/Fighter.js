@@ -67,13 +67,16 @@ export class Fighter {
     this.activeSubSlot = this._findFirstNonEmpty(this.loadout.sub);
     this.switchLockTimer = 0;
 
-    // トリガーモード（シールド広範囲⇔集中 / シューター連射⇔一斉発射 / アイビススコープ / レイガスト変形）
+    // トリガーモード（シールド広範囲⇔集中 / シューター / バイパー3軌道 / スナイパー3種 / レイガスト変形）
     this.triggerModes = {
       shield: 0,
       asteroid: 0,
       hound: 0,
       meteora: 0,
+      viper: 0,
       ibis: 0,
+      lightning: 0,
+      egret: 0,
       raygust: 0,
     };
 
@@ -84,11 +87,13 @@ export class Fighter {
     this.chargeProgress = { main: 0, sub: 0 };
     this.comboIndex = { main: 0, sub: 0 };
 
-    // 防御・ステルス状態
+    // 防御・ステルス・ワイヤー状態
     this.shieldActive = false;
     this.shieldHand = null;
     this.shieldSource = 'shield'; // 'shield' | 'raygust'
     this.bagwormActive = false;
+    this.chameleonActive = false;
+    this.wireSpeedMult = 1.0;
 
     // 高速ステップ（回避）＆ スラスター噴射（専用オプション枠で発動）
     this.stepTimer = 0;
@@ -159,9 +164,24 @@ export class Fighter {
     return def.modes[idx % def.modes.length];
   }
 
+  getActiveSniperId() {
+    const m = this.getActiveTriggerId('main');
+    const s = this.getActiveTriggerId('sub');
+    if (m === 'ibis' || m === 'lightning' || m === 'egret') return m;
+    if (s === 'ibis' || s === 'lightning' || s === 'egret') return s;
+    return null;
+  }
+
   isScoped() {
-    const hasIbis = this.getActiveTriggerId('main') === 'ibis' || this.getActiveTriggerId('sub') === 'ibis';
-    return hasIbis && this.triggerModes.ibis === 1;
+    const id = this.getActiveSniperId();
+    return Boolean(id && this.triggerModes[id] === 1);
+  }
+
+  getScopeFov() {
+    const id = this.getActiveSniperId();
+    if (!id || !this.isScoped()) return 64;
+    const def = getTriggerDef(id);
+    return (def.modes && def.modes[1] && def.modes[1].fov) || 26;
   }
 
   hasKogetsuActive() {
@@ -214,9 +234,13 @@ export class Fighter {
         this.triggerModes.raygust = (this.triggerModes.raygust + 1) % 2;
         return `レイガスト: ${this.getRaygustMode().label}`;
       }
-      if (id === 'ibis') {
-        this.triggerModes.ibis = (this.triggerModes.ibis + 1) % 2;
-        return `アイビス: ${this.getShooterMode('ibis').label}`;
+      if (id === 'ibis' || id === 'lightning' || id === 'egret') {
+        this.triggerModes[id] = (this.triggerModes[id] + 1) % 2;
+        return `${getTriggerDef(id).name}: ${this.getShooterMode(id).label}`;
+      }
+      if (id === 'viper') {
+        this.triggerModes.viper = (this.triggerModes.viper + 1) % 3;
+        return `バイパー: ${this.getShooterMode('viper').label}`;
       }
       if (id === 'meteora') {
         this.triggerModes.meteora = (this.triggerModes.meteora + 1) % 2;
@@ -242,14 +266,19 @@ export class Fighter {
     const mainId = this.getActiveTriggerId('main');
     const subId = this.getActiveTriggerId('sub');
     this.bagwormActive = mainId === 'bagworm' || subId === 'bagworm';
+    if (mainId !== 'chameleon' && subId !== 'chameleon') {
+      this.chameleonActive = false;
+    }
     const hasDefenseCapable =
       mainId === 'shield' || subId === 'shield' || mainId === 'raygust' || subId === 'raygust';
     if (!hasDefenseCapable) {
       this.shieldActive = false;
       this.shieldHand = null;
     }
-    if (mainId !== 'ibis' && subId !== 'ibis') {
-      this.triggerModes.ibis = 0;
+    for (const sid of ['ibis', 'lightning', 'egret']) {
+      if (mainId !== sid && subId !== sid) {
+        this.triggerModes[sid] = 0;
+      }
     }
   }
 
@@ -319,8 +348,14 @@ export class Fighter {
       this.shieldHp = Math.min(this.shieldMaxHp, this.shieldHp + this.derived.shieldRegenPerSec * dt);
     }
 
-    // バッグワーム維持コスト（毎秒6.5ENG消費。エネルギー枯渇で自動解除）
-    if (this.bagwormActive) {
+    // カメレオン（完全光学迷彩：8.5ENG/s消費）またはバッグワーム（6.5ENG/s消費）
+    if (this.chameleonActive) {
+      const cDef = getTriggerDef('chameleon');
+      this.energy = Math.max(0, this.energy - cDef.drainPerSec * dt);
+      if (this.energy <= 0.1) {
+        this.chameleonActive = false;
+      }
+    } else if (this.bagwormActive) {
       const def = getTriggerDef('bagworm');
       this.energy = Math.max(0, this.energy - def.drainPerSec * dt);
       if (this.energy <= 0.1) {
@@ -358,7 +393,10 @@ export class Fighter {
       speed *= 0.82;
     }
     if (this.isScoped()) {
-      speed *= 0.58;
+      speed *= this.getActiveSniperId() === 'lightning' ? 0.78 : 0.58;
+    }
+    if (this.wireSpeedMult !== 1.0) {
+      speed *= this.wireSpeedMult;
     }
 
     // 入力方向をワールド空間へ変換
@@ -465,6 +503,7 @@ export class Fighter {
       shM: this.triggerModes.shield || 0,
       rgM: this.triggerModes.raygust || 0,
       bw: this.bagwormActive ? 1 : 0,
+      ch: this.chameleonActive ? 1 : 0,
       sc: this.isScoped() ? 1 : 0,
       shp: Math.round(this.shieldHp),
       sb: Math.round(this.shieldBrokenTimer * 10) / 10,
@@ -501,6 +540,7 @@ export class Fighter {
     if (typeof s.rgM === 'number') this.triggerModes.raygust = s.rgM;
     this.triggerModes.ibis = s.sc ? 1 : 0;
     this.bagwormActive = Boolean(s.bw);
+    this.chameleonActive = Boolean(s.ch);
     if (typeof s.shp === 'number') this.shieldHp = s.shp;
     if (typeof s.sb === 'number') this.shieldBrokenTimer = s.sb;
   }

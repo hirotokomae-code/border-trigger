@@ -25,10 +25,20 @@ export class Projectile {
     this.age = 0;
     this.alive = true;
 
-    // ハウンド追尾設定 & メテオラ炸裂設定
+    // ハウンド追尾・バイパー変化弾・メテオラ炸裂設定
     this.homing = Boolean(options.homing);
     this.target = options.target || null;
     this.turnRate = options.turnRate || 3.2;
+    this.curved = Boolean(options.curved);
+    this.curvePattern = options.curvePattern || 'curve_right';
+    this.curveTargetPos = options.curveTargetPos ? options.curveTargetPos.clone() : null;
+    if (this.curved) {
+      const worldUp = new THREE.Vector3(0, 1, 0);
+      this.curveRight = new THREE.Vector3().crossVectors(this.direction, worldUp);
+      if (this.curveRight.lengthSq() < 0.001) this.curveRight.set(1, 0, 0);
+      else this.curveRight.normalize();
+      this.curveUp = new THREE.Vector3().crossVectors(this.curveRight, this.direction).normalize();
+    }
     this.explosive = Boolean(options.explosive);
     this.blastRadius = options.blastRadius || 0;
     this.selfDamageMult = options.selfDamageMult || 0;
@@ -82,6 +92,28 @@ export class Projectile {
     if (this.age >= this.life) {
       this.alive = false;
       return;
+    }
+
+    // バイパー変化弾カーブ軌道（前半は外へ大きく膨らみ、後半は標的座標へ鋭く回り込む！）
+    if (this.curved) {
+      if (this.age < 0.30) {
+        const bend = new THREE.Vector3();
+        if (this.curvePattern === 'curve_left') bend.copy(this.curveRight).multiplyScalar(-3.2 * dt);
+        else if (this.curvePattern === 'arc_high') bend.copy(this.curveUp).multiplyScalar(3.4 * dt);
+        else bend.copy(this.curveRight).multiplyScalar(3.2 * dt);
+        this.direction.add(bend).normalize();
+      } else if (this.age < 1.45 && this.curveTargetPos) {
+        const desired = new THREE.Vector3().subVectors(this.curveTargetPos, this.position);
+        if (desired.lengthSq() > 0.25) {
+          desired.normalize();
+          const maxTurn = 6.2 * dt;
+          const dot = Math.max(-1, Math.min(1, this.direction.dot(desired)));
+          const angle = Math.acos(dot);
+          if (angle > 0.001) {
+            this.direction.lerp(desired, Math.min(1, maxTurn / angle)).normalize();
+          }
+        }
+      }
     }
 
     // ハウンド追尾ステアリング
@@ -171,8 +203,8 @@ export class Projectile {
     this.cubeGroup.rotation.x += 8 * dt;
     this.cubeGroup.rotation.y += 10 * dt;
 
-    // ハウンドの滑らかな曲線軌道ラインを光粒子で残す
-    if (this.homing && effects) {
+    // ハウンド＆バイパーの滑らかな曲線軌道ラインを光粒子で残す
+    if ((this.homing || this.curved) && effects) {
       this._ribbonAccum += dt;
       if (this._ribbonAccum >= 0.032) {
         this._ribbonAccum = 0;

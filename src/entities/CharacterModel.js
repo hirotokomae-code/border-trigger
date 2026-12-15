@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { TEAMS } from '../config/constants.js';
+import { TEAMS, SQUAD_META } from '../config/constants.js';
 import { getTriggerDef } from '../config/triggers.js';
 
 /**
@@ -141,13 +141,14 @@ export class CharacterModel {
     this.isPlayer = isPlayer;
 
     const isAlly = team === TEAMS.ALLY;
-    const jacketColor = isAlly ? 0x152742 : 0x291821;
-    const jacketSub = isAlly ? 0x1e385c : 0x3c202e;
+    const sq = SQUAD_META[team] || (isAlly ? SQUAD_META.ally : SQUAD_META.enemy);
+    const jacketColor = sq.jacket;
+    const jacketSub = sq.jacketSub;
     const pantsColor = isAlly ? 0x101826 : 0x191318;
     const bootsColor = 0x151a22;
-    const accentHex = isAlly ? 0x1fd1f0 : 0xf03e5c;
-    const emblemHex = isAlly ? 0x26e29c : 0xffa83e;
-    const visorHex = isAlly ? 0x2de8ff : 0xff3b5c;
+    const accentHex = sq.accent;
+    const emblemHex = sq.emblem;
+    const visorHex = sq.visor;
     const skinColor = 0xf0cbb0;
     const hairPalette = isAlly ? ALLY_HAIR_COLORS : ENEMY_HAIR_COLORS;
     const hairColor = hairPalette[appearanceIndex % hairPalette.length];
@@ -660,9 +661,10 @@ export class CharacterModel {
       new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.7 })
     );
     muzzleBrake.position.set(0, 0.06, -2.08);
+    const rifleRailMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xf43f5e).multiplyScalar(1.3), toneMapped: false });
     const rifleRail = new THREE.Mesh(
       new THREE.BoxGeometry(0.038, 0.038, 1.38),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(0xf43f5e).multiplyScalar(1.3), toneMapped: false })
+      rifleRailMat
     );
     rifleRail.position.set(0, 0.11, -1.08);
     const scopeTube = this._mesh(
@@ -672,21 +674,19 @@ export class CharacterModel {
     scopeTube.rotation.x = Math.PI / 2;
     scopeTube.position.set(0, 0.175, -0.38);
 
-    // 銃口から前方へ伸びる細い赤いレーザーサイト
+    // 銃口から前方へ伸びる細いレーザーサイト（アイビス赤 / ライトニング青 / イーグレット金）
     const laserGeo = new THREE.CylinderGeometry(0.006, 0.006, 42, 5);
     laserGeo.rotateX(Math.PI / 2);
     laserGeo.translate(0, 0, -21);
-    const laserSight = new THREE.Mesh(
-      laserGeo,
-      new THREE.MeshBasicMaterial({
-        color: new THREE.Color(0xff2a55).multiplyScalar(1.4),
-        transparent: true,
-        opacity: 0.55,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        toneMapped: false,
-      })
-    );
+    const laserSightMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0xff2a55).multiplyScalar(1.4),
+      transparent: true,
+      opacity: 0.55,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const laserSight = new THREE.Mesh(laserGeo, laserSightMat);
     laserSight.position.set(0, 0.06, -2.14);
     ibis.add(rifleBody, rifleStock, rifleBarrel, muzzleBrake, rifleRail, scopeTube, laserSight);
     ibis.visible = false;
@@ -811,7 +811,9 @@ export class CharacterModel {
       cubeMat,
       subCubes,
       ibis,
+      rifleRailMat,
       laserSight,
+      laserSightMat,
       holoRing,
       ringMat,
       raygust,
@@ -989,11 +991,14 @@ export class CharacterModel {
       flinchLean = Math.sin((this.hitFlinchTimer / 0.22) * Math.PI) * 0.28;
     }
 
-    // 自キャラ半透明化 ＋ バッグワーム光学迷彩の揺らぎ統合適用
-    const cloakAlpha = fighter.bagwormActive
-      ? 0.56 + Math.sin(this.shaderTime * 9.0) * 0.08
-      : 1.0;
-    const finalAlpha = Math.min(this.isPlayer ? this._currentSelfOpacity : 1.0, cloakAlpha);
+    // 自キャラ半透明化 ＋ カメレオン完全光学迷彩 ＋ バッグワーム光学迷彩の統合適用
+    let stealthAlpha = 1.0;
+    if (fighter.chameleonActive) {
+      stealthAlpha = (fighter.isPlayer || fighter.team === TEAMS.ALLY) ? 0.24 : 0.05;
+    } else if (fighter.bagwormActive) {
+      stealthAlpha = 0.56 + Math.sin(this.shaderTime * 9.0) * 0.08;
+    }
+    const finalAlpha = Math.min(this.isPlayer ? this._currentSelfOpacity : 1.0, stealthAlpha);
     const faded = finalAlpha < 0.97;
     for (const item of this._bodyFadeMaterials) {
       item.mat.transparent = faded ? true : item.baseTransparent;
@@ -1047,13 +1052,15 @@ export class CharacterModel {
       targetUpperLean = -0.06 + breath * 0.015;
     }
 
-    // 腕の基本構え（両手前方 +X 回転 ＋ アイビス両手狙撃構え）
+    // 腕の基本構え（両手前方 +X 回転 ＋ スナイパー3種両手狙撃構え）
     const mainTrig = fighter.getActiveTriggerId('main');
     const subTrig = fighter.getActiveTriggerId('sub');
-    const mainIsRanged = mainTrig === 'asteroid' || mainTrig === 'hound' || mainTrig === 'meteora' || mainTrig === 'ibis';
-    const subIsRanged = subTrig === 'asteroid' || subTrig === 'hound' || subTrig === 'meteora' || subTrig === 'ibis';
-    const holdingIbisMain = mainTrig === 'ibis';
-    const holdingIbisSub = subTrig === 'ibis';
+    const isSniperId = (id) => id === 'ibis' || id === 'lightning' || id === 'egret';
+    const isRangedId = (id) => id === 'asteroid' || id === 'hound' || id === 'meteora' || id === 'viper' || isSniperId(id);
+    const mainIsRanged = isRangedId(mainTrig);
+    const subIsRanged = isRangedId(subTrig);
+    const holdingIbisMain = isSniperId(mainTrig);
+    const holdingIbisSub = isSniperId(subTrig);
 
     let rShoulderX = fighter.shieldActive && fighter.shieldHand === 'main' ? 1.18 : mainIsRanged ? 1.12 : 0.44;
     let rShoulderZ = 0.08;
@@ -1192,19 +1199,27 @@ export class CharacterModel {
       this.raygustShieldMesh.visible = false;
     }
 
-    // バッグワーム外套
-    this.bagwormMesh.visible = fighter.bagwormActive;
+    // バッグワーム外套 & カメレオン時の接地影非表示
+    this.bagwormMesh.visible = fighter.bagwormActive && !fighter.chameleonActive;
+    this.groundShadow.visible = !fighter.chameleonActive;
   }
 
   _syncHandVisual(vis, triggerId, charge, dt, deployT, isSwinging, isBlockingThisHand) {
     const def = getTriggerDef(triggerId);
     const easeOut = 1 - Math.pow(1 - deployT, 3);
+    const isSniper = triggerId === 'ibis' || triggerId === 'lightning' || triggerId === 'egret';
 
     vis.kogetsu.visible = triggerId === 'kogetsu';
     vis.scorpion.visible = triggerId === 'scorpion';
-    vis.cubeCluster.visible = triggerId === 'asteroid' || triggerId === 'hound' || triggerId === 'meteora';
-    vis.ibis.visible = triggerId === 'ibis';
-    vis.holoRing.visible = triggerId === 'senku' || triggerId === 'grasshopper' || triggerId === 'thruster';
+    vis.cubeCluster.visible = triggerId === 'asteroid' || triggerId === 'hound' || triggerId === 'meteora' || triggerId === 'viper';
+    vis.ibis.visible = isSniper;
+    vis.holoRing.visible =
+      triggerId === 'senku' ||
+      triggerId === 'grasshopper' ||
+      triggerId === 'thruster' ||
+      triggerId === 'escudo' ||
+      triggerId === 'spider' ||
+      triggerId === 'chameleon';
     vis.raygust.visible = triggerId === 'raygust' && !isBlockingThisHand;
     vis.shieldEmitter.visible = triggerId === 'shield' && !isBlockingThisHand;
 
@@ -1266,9 +1281,18 @@ export class CharacterModel {
       vis.cubeCluster.scale.setScalar(triggerId === 'meteora' ? 1.24 : 0.98);
     }
 
-    // 7. アイビス展開スケール
+    // 7. スナイパー3種展開スケール＆色（アイビス重大型・赤 / ライトニング軽量・青 / イーグレット長砲身・金）
     if (vis.ibis.visible) {
-      vis.ibis.scale.setScalar(0.5 + 0.5 * easeOut);
+      const s = 0.5 + 0.5 * easeOut;
+      if (triggerId === 'lightning') {
+        vis.ibis.scale.set(s * 0.86, s * 0.86, s * 0.78);
+      } else if (triggerId === 'egret') {
+        vis.ibis.scale.set(s * 0.94, s * 0.94, s * 1.16);
+      } else {
+        vis.ibis.scale.setScalar(s);
+      }
+      if (vis.rifleRailMat) vis.rifleRailMat.color.setHex(def.color).multiplyScalar(1.3);
+      if (vis.laserSightMat) vis.laserSightMat.color.setHex(def.color).multiplyScalar(1.4);
     }
   }
 }
