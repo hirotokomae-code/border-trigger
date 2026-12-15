@@ -7,9 +7,14 @@ export class InputManager {
     this.keys = new Set();
     this.isPointerLocked = false;
     this.enabled = false;
+    this.touchMode = false;
 
     this.mouseDX = 0;
     this.mouseDY = 0;
+
+    // タッチ操作用アナログ入力（キーボード入力と合成）
+    this.touchForward = 0;
+    this.touchRight = 0;
 
     this.mainDown = false;
     this.subDown = false;
@@ -133,6 +138,7 @@ export class InputManager {
   }
 
   requestPointerLock() {
+    if (this.touchMode) return;
     if (this.domElement && this.domElement.requestPointerLock) {
       try {
         const res = this.domElement.requestPointerLock();
@@ -145,6 +151,60 @@ export class InputManager {
     }
   }
 
+  setTouchMode(enabled) {
+    this.touchMode = Boolean(enabled);
+    if (this.touchMode) {
+      this.exitPointerLock();
+    }
+  }
+
+  setTouchMove(right, forward) {
+    this.touchRight = Math.max(-1, Math.min(1, Number(right) || 0));
+    this.touchForward = Math.max(-1, Math.min(1, Number(forward) || 0));
+  }
+
+  addTouchLook(dx, dy) {
+    if (!this.enabled) return;
+    this.mouseDX += Math.max(-180, Math.min(180, dx));
+    this.mouseDY += Math.max(-180, Math.min(180, dy));
+  }
+
+  setTouchMain(down) {
+    if (!this.enabled) return;
+    const next = Boolean(down);
+    if (next && !this.mainDown) this.mainJustPressed = true;
+    else if (!next && this.mainDown) this.mainJustReleased = true;
+    this.mainDown = next;
+  }
+
+  setTouchSub(down) {
+    if (!this.enabled) return;
+    const next = Boolean(down);
+    if (next && !this.subDown) this.subJustPressed = true;
+    else if (!next && this.subDown) this.subJustReleased = true;
+    this.subDown = next;
+  }
+
+  triggerTouchJump() {
+    if (this.enabled) this.jumpPressed = true;
+  }
+
+  triggerTouchStep() {
+    if (this.enabled) this.stepPressed = true;
+  }
+
+  triggerTouchModeToggle() {
+    if (this.enabled) this.modeTogglePressed = true;
+  }
+
+  selectMainSlot(idx) {
+    if (this.enabled && idx >= 0 && idx < 4) this.pendingMainSlot = idx;
+  }
+
+  selectSubSlot(idx) {
+    if (this.enabled && idx >= 0 && idx < 4) this.pendingSubSlot = idx;
+  }
+
   exitPointerLock() {
     if (document.pointerLockElement && document.exitPointerLock) {
       document.exitPointerLock();
@@ -153,6 +213,8 @@ export class InputManager {
 
   resetButtons() {
     this.keys.clear();
+    this.touchForward = 0;
+    this.touchRight = 0;
     this.mainDown = false;
     this.subDown = false;
     this.mainJustPressed = false;
@@ -168,9 +230,11 @@ export class InputManager {
   }
 
   consumeFrame() {
+    const keyFwd = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
+    const keyRight = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
     const snapshot = {
-      forward: (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0),
-      right: (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0),
+      forward: Math.max(-1, Math.min(1, keyFwd + this.touchForward)),
+      right: Math.max(-1, Math.min(1, keyRight + this.touchRight)),
       mouseDX: this.mouseDX,
       mouseDY: this.mouseDY,
       mainDown: this.mainDown,
