@@ -3011,3 +3011,106 @@ body.touch-mode .palette-header .palette-keys {
     transform-origin: bottom right;
   }
 }
+
+
+/* =========================================================
+   PHASE 2-4: RANK WAR (3-4 SQUADS), WEATHER & NEW TRIGGERS UI
+   ========================================================= */
+.lobby-selectors-row {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.lobby-selectors-row .lobby-map-wrap {
+  min-width: 175px;
+}
+
+.pvp-fmt-rank {
+  border-color: rgba(245, 158, 11, 0.42);
+}
+
+.pvp-fmt-rank.selected {
+  border-color: var(--amber);
+  background: rgba(245, 158, 11, 0.2);
+  box-shadow: 0 0 12px rgba(245, 158, 11, 0.3);
+}
+
+.lobby-team-col.team-c-col {
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.lobby-team-col.team-d-col {
+  border-color: rgba(192, 132, 252, 0.45);
+}
+
+.squad-c-color {
+  color: #fbbf24;
+  font-weight: 700;
+  font-size: 12px;
+}
+
+.squad-d-color {
+  color: #d8b4fe;
+  font-weight: 700;
+  font-size: 12px;
+}
+
+.roster-chip.squad-c {
+  border-color: rgba(245, 158, 11, 0.65);
+}
+
+.roster-chip.squad-d {
+  border-color: rgba(192, 132, 252, 0.65);
+}
+
+.rankwar-standings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+  padding: 10px;
+  background: rgba(8, 22, 42, 0.85);
+  border: 1px solid rgba(255, 184, 77, 0.42);
+  border-radius: 5px;
+}
+
+.rankwar-row {
+  display: grid;
+  grid-template-columns: 38px 1fr auto auto;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  background: rgba(14, 30, 52, 0.72);
+  border: 1px solid rgba(56, 217, 255, 0.22);
+  border-radius: 4px;
+  font-size: 12.5px;
+}
+
+.rankwar-row.first {
+  border-color: var(--amber);
+  background: rgba(245, 158, 11, 0.16);
+}
+
+.rankwar-row.mine {
+  box-shadow: inset 0 0 0 1px var(--cyan);
+}
+
+.rw-pos {
+  font-family: var(--font-mono);
+  font-weight: 800;
+  color: var(--amber);
+}
+
+.rw-pts {
+  font-family: var(--font-mono);
+  font-weight: 800;
+  color: var(--emerald);
+  font-size: 14px;
+}
+
+.rw-detail {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+}
