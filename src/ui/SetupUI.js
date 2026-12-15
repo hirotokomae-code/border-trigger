@@ -11,8 +11,21 @@ import {
   AI_DIFFICULTIES,
   computeDerivedStats,
 } from '../config/constants.js';
-import { TRIGGER_LIST, TRIGGERS, getTriggerDef } from '../config/triggers.js';
+import { TRIGGER_LIST, TRIGGERS, TRIGGER_CATEGORIES, getTriggerDef } from '../config/triggers.js';
 import { MAP_LIST, MAPS } from '../config/maps.js';
+
+const PICKER_CATEGORIES = [
+  { id: 'all',     label: 'すべて',           match: (t) => t.id !== 'none' },
+  { id: 'melee',   label: '⚔ 近接・変形',     match: (t) => t.category === TRIGGER_CATEGORIES.MELEE || t.category === TRIGGER_CATEGORIES.HYBRID || t.id === 'senku' || t.id === 'thruster' },
+  { id: 'shooter', label: '🔷 シューター',     match: (t) => t.category === TRIGGER_CATEGORIES.SHOOTER },
+  { id: 'sniper',  label: '🎯 スナイパー',     match: (t) => t.category === TRIGGER_CATEGORIES.SNIPER },
+  { id: 'defense', label: '🛡 防御・障壁',     match: (t) => t.category === TRIGGER_CATEGORIES.DEFENSE || t.id === 'escudo' || t.id === 'raygust' },
+  { id: 'option',  label: '✨ 隠密・機動・罠', match: (t) => t.id === 'bagworm' || t.id === 'chameleon' || t.id === 'grasshopper' || t.id === 'spider' },
+];
+
+function hexColor(num) {
+  return `#${(Number(num) || 0x38d9ff).toString(16).padStart(6, '0')}`;
+}
 
 const STORAGE_KEY = 'border_trigger_setup_v1';
 const SAVED_BUILDS_KEY = 'border_trigger_saved_builds_v1';
@@ -72,6 +85,16 @@ export class SetupUI {
     this.elDifficultySelector = document.getElementById('difficulty-selector');
     this.elFooterSummary = document.getElementById('setup-footer-summary');
     this.btnSortie = document.getElementById('btn-sortie');
+
+    // ビジュアル・トリガー選択ピッカーモーダル
+    this.elPickerModal = document.getElementById('trigger-picker-modal');
+    this.elPickerTitle = document.getElementById('trigger-picker-title');
+    this.elPickerTabs = document.getElementById('trigger-picker-tabs');
+    this.elPickerGrid = document.getElementById('trigger-picker-grid');
+    this.btnPickerClear = document.getElementById('btn-picker-clear');
+    this.btnPickerClose = document.getElementById('btn-picker-close');
+    this._pickerTarget = null; // { hand, slotIdx, keyLabel }
+    this._pickerCategory = 'all';
 
     this.savedBuilds = this._loadSavedBuilds();
     this._init();
@@ -210,6 +233,7 @@ export class SetupUI {
       });
     }
 
+    this._initPickerModal();
     this._renderStats();
     this._renderLoadout();
     this._renderRecommendedBuilds();
@@ -220,6 +244,100 @@ export class SetupUI {
     this._renderDifficulties();
     this._updateFooterSummary();
     this._showTriggerInfo(this.state.loadout.main[0]);
+  }
+
+  _initPickerModal() {
+    if (!this.elPickerModal) return;
+    this.btnPickerClose?.addEventListener('click', () => this._closeTriggerPicker());
+    this.btnPickerClear?.addEventListener('click', () => {
+      if (this._pickerTarget) {
+        this._selectTriggerForTarget('none');
+      }
+    });
+    this.elPickerModal.addEventListener('click', (e) => {
+      if (e.target === this.elPickerModal) this._closeTriggerPicker();
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Escape' && !this.elPickerModal.classList.contains('hidden')) {
+        this._closeTriggerPicker();
+      }
+    });
+  }
+
+  _openTriggerPicker(hand, slotIdx, keyLabel) {
+    if (!this.elPickerModal) return;
+    this._pickerTarget = { hand, slotIdx, keyLabel };
+    const handTitle = hand === 'main' ? 'MAIN（右手）' : 'SUB（左手）';
+    if (this.elPickerTitle) {
+      this.elPickerTitle.textContent = `${handTitle} スロット [${keyLabel}] のトリガーを選択`;
+    }
+    this._renderPickerTabs();
+    this._renderPickerGrid();
+    this.elPickerModal.classList.remove('hidden');
+  }
+
+  _closeTriggerPicker() {
+    this.elPickerModal?.classList.add('hidden');
+    this._pickerTarget = null;
+  }
+
+  _selectTriggerForTarget(triggerId) {
+    if (!this._pickerTarget) return;
+    const { hand, slotIdx } = this._pickerTarget;
+    this.state.loadout[hand][slotIdx] = TRIGGERS[triggerId] ? triggerId : 'none';
+    this._renderLoadout();
+    this._showTriggerInfo(this.state.loadout[hand][slotIdx]);
+    this._saveState();
+    this._closeTriggerPicker();
+  }
+
+  _renderPickerTabs() {
+    if (!this.elPickerTabs) return;
+    this.elPickerTabs.innerHTML = '';
+    for (const cat of PICKER_CATEGORIES) {
+      const count = TRIGGER_LIST.filter(cat.match).length;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `picker-tab-btn ${this._pickerCategory === cat.id ? 'active' : ''}`;
+      btn.textContent = `${cat.label} (${count})`;
+      btn.addEventListener('click', () => {
+        this._pickerCategory = cat.id;
+        this._renderPickerTabs();
+        this._renderPickerGrid();
+      });
+      this.elPickerTabs.appendChild(btn);
+    }
+  }
+
+  _renderPickerGrid() {
+    if (!this.elPickerGrid || !this._pickerTarget) return;
+    const { hand, slotIdx } = this._pickerTarget;
+    const currentId = this.state.loadout[hand][slotIdx];
+    const cat = PICKER_CATEGORIES.find((c) => c.id === this._pickerCategory) || PICKER_CATEGORIES[0];
+    const items = TRIGGER_LIST.filter((t) => t.allowedHands.includes(hand) && cat.match(t));
+
+    this.elPickerGrid.innerHTML = '';
+    for (const t of items) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      const isEquipped = t.id === currentId;
+      const accent = hexColor(t.color);
+      card.className = `picker-trigger-card ${isEquipped ? 'equipped' : ''}`;
+      card.style.setProperty('--trig-accent', accent);
+      card.dataset.triggerId = t.id;
+
+      const tagsHtml = (t.tags || []).slice(0, 3).map((tag) => `<span class="ptc-tag">${tag}</span>`).join('');
+      card.innerHTML = `
+        <div class="ptc-head">
+          <strong class="ptc-name">${t.name}</strong>
+          <span class="ptc-role">${isEquipped ? '★ 装備中' : t.roleLabel}</span>
+        </div>
+        <p class="ptc-desc">${t.description}</p>
+        <div class="ptc-tags">${tagsHtml}</div>
+      `;
+      card.addEventListener('click', () => this._selectTriggerForTarget(t.id));
+      this.elPickerGrid.appendChild(card);
+    }
   }
 
   getPointsUsed() {
@@ -299,6 +417,10 @@ export class SetupUI {
   _renderHandSlots(hand, container, labels) {
     container.innerHTML = '';
     for (let i = 0; i < 4; i++) {
+      const tid = this.state.loadout[hand][i] || 'none';
+      const def = getTriggerDef(tid);
+      const accent = hexColor(def.color);
+
       const row = document.createElement('div');
       row.className = 'slot-row';
 
@@ -306,32 +428,22 @@ export class SetupUI {
       idxEl.className = 'slot-index';
       idxEl.textContent = labels[i];
 
-      const select = document.createElement('select');
-      select.className = 'slot-select';
+      const pickBtn = document.createElement('button');
+      pickBtn.type = 'button';
+      pickBtn.className = `slot-pick-btn ${tid === 'none' ? 'is-empty' : ''}`;
+      pickBtn.dataset.triggerId = tid;
+      pickBtn.style.setProperty('--trig-accent', accent);
+      pickBtn.innerHTML = `
+        <span class="spb-dot"></span>
+        <span class="spb-name">${tid === 'none' ? '— 未装備 —' : def.name}</span>
+        <span class="spb-role">${tid === 'none' ? '選択' : def.roleLabel}</span>
+        <span class="spb-caret">▾</span>
+      `;
+      pickBtn.addEventListener('click', () => this._openTriggerPicker(hand, i, labels[i]));
+      pickBtn.addEventListener('focus', () => this._showTriggerInfo(tid));
+      row.addEventListener('mouseenter', () => this._showTriggerInfo(tid));
 
-      for (const t of TRIGGER_LIST) {
-        if (!t.allowedHands.includes(hand)) continue;
-        const opt = document.createElement('option');
-        opt.value = t.id;
-        opt.textContent = t.id === 'none' ? '— 未装備 —' : `${t.name} [${t.roleLabel}]`;
-        if (this.state.loadout[hand][i] === t.id) opt.selected = true;
-        select.appendChild(opt);
-      }
-
-      const onSelectUpdate = () => {
-        this.state.loadout[hand][i] = select.value;
-        this._showTriggerInfo(select.value);
-        this._saveState();
-      };
-      select.addEventListener('change', () => {
-        onSelectUpdate();
-        select.blur();
-      });
-      select.addEventListener('input', onSelectUpdate);
-      select.addEventListener('focus', () => this._showTriggerInfo(select.value));
-      row.addEventListener('mouseenter', () => this._showTriggerInfo(select.value));
-
-      row.append(idxEl, select);
+      row.append(idxEl, pickBtn);
       container.appendChild(row);
     }
   }
@@ -560,13 +672,13 @@ export class SetupUI {
   }
 
   _syncLoadoutFromDom() {
-    const mainSelects = this.elMainSlots.querySelectorAll('select');
-    const subSelects = this.elSubSlots.querySelectorAll('select');
-    if (mainSelects.length === 4) {
-      this.state.loadout.main = Array.from(mainSelects, (s) => s.value);
+    const mainEls = this.elMainSlots.querySelectorAll('[data-trigger-id]');
+    const subEls = this.elSubSlots.querySelectorAll('[data-trigger-id]');
+    if (mainEls.length === 4) {
+      this.state.loadout.main = Array.from(mainEls, (el) => el.dataset.triggerId || 'none');
     }
-    if (subSelects.length === 4) {
-      this.state.loadout.sub = Array.from(subSelects, (s) => s.value);
+    if (subEls.length === 4) {
+      this.state.loadout.sub = Array.from(subEls, (el) => el.dataset.triggerId || 'none');
     }
   }
 
