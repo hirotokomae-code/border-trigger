@@ -30,6 +30,7 @@ function bootstrap() {
     },
     modeId: cfg.modeId,
     mapId: cfg.mapId,
+    weatherId: cfg.weatherId || 'clear',
     difficultyId: cfg.difficultyId,
   });
 
