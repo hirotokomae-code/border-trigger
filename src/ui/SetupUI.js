@@ -34,8 +34,9 @@ function cloneConfig(cfg) {
  * 出撃前セットアップ画面（20ptステータス配分 / Main4+Sub4トリガー編成 / マップ・モード選択）。
  */
 export class SetupUI {
-  constructor(onSortie) {
+  constructor(onSortie, onConfigChange = null) {
     this.onSortie = onSortie;
+    this.onConfigChange = onConfigChange;
 
     this.state = {
       stats: { ...STAT_PRESETS.balanced },
@@ -137,13 +138,24 @@ export class SetupUI {
     }
   }
 
-  _saveState() {
+  _saveState(silent = false) {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
     } catch {
       // Ignore storage errors
     }
     this._updateFooterSummary();
+    if (!silent && this.onConfigChange) {
+      this.onConfigChange(cloneConfig(this.state));
+    }
+  }
+
+  /**
+   * 外部UI（オンラインロビー等）からおすすめ編成を即時適用する。
+   */
+  applyBuildPreset(build) {
+    if (!build) return;
+    this._applyBuild(build);
   }
 
   _updateFooterSummary() {
@@ -545,7 +557,7 @@ export class SetupUI {
 
   getConfig() {
     this._syncLoadoutFromDom();
-    this._saveState();
+    this._saveState(true);
     return cloneConfig(this.state);
   }
 
