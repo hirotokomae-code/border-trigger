@@ -1,0 +1,962 @@
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { GAME_MODES, TEAMS, getDifficultyDef } from '../config/constants.js';
+import { getMapDef } from '../config/maps.js';
+import { PhysicsWorld } from './PhysicsWorld.js';
+import { MapBuilder } from '../world/MapBuilder.js';
+import { EffectsManager } from '../world/EffectsManager.js';
+import { Fighter } from '../entities/Fighter.js';
+import { TriggerSystem } from '../combat/TriggerSystem.js';
+import { AIController, AI_ARCHETYPES } from '../ai/AIController.js';
+import { SoundManager } from '../audio/SoundManager.js';
+
+/**
+ * Three.jsシーン・TPSカメラ・試合進行・物理・トリガー・AIを統合するコアゲームエンジン。
+ */
+export class GameEngine {
+  constructor(container, input, hud, events, onMatchFinished) {
+    this.container = container;
+    this.input = input;
+    this.hud = hud;
+    this.events = events;
+    this.onMatchFinished = onMatchFinished;
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.1, 240);
+
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.05;
+    this.container.appendChild(this.renderer.domElement);
+
+    // 環境マッピング（PBRの自然な反射用・過度なテカリを抑える）
+    try {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      this.scene.environmentIntensity = 0.34;
+      pmrem.dispose();
+    } catch {
+      // Fallback safely if PMREM is unavailable
+    }
+
+    // ポストプロセッシング＆グラフィック品質（low / medium / high）
+    this.graphicsQuality = 'medium';
+    this.bloomEnabled = true;
+    this.composer = null;
+    this.bloomPass = null;
+    this._initPostProcessing();
+    this.setGraphicsQuality(this._loadSavedQuality());
+
+    this.physics = new PhysicsWorld();
+    this.effects = new EffectsManager(this.scene);
+    this.triggers = new TriggerSystem(this.scene, this.physics, this.effects, this.events);
+    this.sound = new SoundManager();
+
+    this.mapGroup = null;
+    this.fighters = [];
+    this.aiControllers = [];
+    this.player = null;
+
+    this.mode = 'menu'; // 'menu' | 'playing' | 'ending' | 'finished'
+    this.paused = false;
+    this.elapsedSec = 0;
+    this.endDelayTimer = 0;
+    this.matchVictory = false;
+    this.menuOrbitAngle = 0;
+
+    // オンラインPvP状態
+    this.isPvP = false;
+    this.net = null;
+    this.pvpHostId = null;
+    this.myNetTeam = 'A';
+    this._netStateAccum = 0;
+    this._netAiAccum = 0;
+    this._pvpFinalScoreboard = null;
+
+    this.mouseSensitivity = 0.0023;
+    this.aimAssistEnabled = true;
+    this.aimAssistActive = false;
+    this._closeCamFactor = 0;
+    this._selfOpacity = 1.0;
+    this._cameraShake = 0;
+    this._worldClock = 0;
+    this._lastTime = performance.now();
+
+    this._setupEvents();
+    window.addEventListener('resize', () => this._onResize());
+
+    // タイトル背景としてボーダー訓練室をロード
+    this._loadPreviewMap('cyber_arena');
+    this._loop();
+  }
+
+  _loadSavedQuality() {
+    try {
+      const q = localStorage.getItem('border_trigger_gfx_quality');
+      if (q === 'low' || q === 'medium' || q === 'high') return q;
+    } catch {
+      // Ignore storage errors
+    }
+    return 'medium';
+  }
+
+  /**
+   * グラフィック品質（低 / 中 / 高）を切り替え、3vs3でも滑らかなFPSを維持する。
+   */
+  setGraphicsQuality(level) {
+    const q = level === 'low' || level === 'high' ? level : 'medium';
+    this.graphicsQuality = q;
+    try {
+      localStorage.setItem('border_trigger_gfx_quality', q);
+    } catch {
+      // Ignore
+    }
+
+    const dpr = window.devicePixelRatio || 1;
+    if (q === 'low') {
+      this.bloomEnabled = false;
+      this.renderer.shadowMap.enabled = false;
+      this.renderer.setPixelRatio(Math.min(dpr, 1.0));
+    } else if (q === 'medium') {
+      this.bloomEnabled = true;
+      this.renderer.shadowMap.enabled = true;
+      this.renderer.setPixelRatio(Math.min(dpr, 1.5));
+      if (this.bloomPass) {
+        this.bloomPass.strength = 0.22;
+        this.bloomPass.radius = 0.28;
+        this.bloomPass.threshold = 0.86;
+      }
+    } else {
+      this.bloomEnabled = true;
+      this.renderer.shadowMap.enabled = true;
+      this.renderer.setPixelRatio(Math.min(dpr, 2.0));
+      if (this.bloomPass) {
+        this.bloomPass.strength = 0.28;
+        this.bloomPass.radius = 0.34;
+        this.bloomPass.threshold = 0.84;
+      }
+    }
+
+    if (this.composer) {
+      this.composer.setPixelRatio(this.renderer.getPixelRatio());
+    }
+    if (this.effects) {
+      this.effects.setDynamicLightsEnabled(q !== 'low');
+    }
+    this.renderer.shadowMap.needsUpdate = true;
+  }
+
+  addCameraShake(amount) {
+    this._cameraShake = Math.min(0.42, Math.max(this._cameraShake, amount));
+  }
+
+  _initPostProcessing() {
+    try {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const rt = new THREE.WebGLRenderTarget(w, h, {
+        type: THREE.HalfFloatType,
+        samples: 4,
+      });
+      this.composer = new EffectComposer(this.renderer, rt);
+      this.composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+      this.composer.setSize(w, h);
+
+      const renderPass = new RenderPass(this.scene, this.camera);
+      // 白飛びを防ぎ、輪郭をくっきり残す控えめなBloomチューニング
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.22, 0.28, 0.86);
+      const outputPass = new OutputPass();
+
+      this.composer.addPass(renderPass);
+      this.composer.addPass(this.bloomPass);
+      this.composer.addPass(outputPass);
+    } catch {
+      this.composer = null;
+    }
+  }
+
+  _renderFrame() {
+    if (this.bloomEnabled && this.composer) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
+  }
+
+  _setupEvents() {
+    this.events.on('playerHit', ({ target, damage, blocked, position }) => {
+      this.hud.flashHit();
+      this.sound.playHit(Boolean(blocked));
+      const hitPos = position || (target ? target.getCenterPosition() : null);
+      if (hitPos) {
+        this.hud.spawnDamagePopup(hitPos, damage, blocked, this.camera);
+      }
+      if (!blocked && damage > 0) {
+        this.hud.registerComboHit(damage);
+      }
+    });
+
+    this.events.on('playerDamaged', ({ blocked }) => {
+      this.hud.flashDamage();
+      this.addCameraShake(blocked ? 0.05 : 0.14);
+      if (blocked) this.sound.playHit(true);
+    });
+
+    this.events.on('sfx', (ev) => {
+      if (!ev) return;
+      if (ev.type === 'slotSwitch') this.sound.playSlotSwitch();
+      else if (ev.type === 'modeToggle') this.sound.playModeToggle();
+      else if (ev.type === 'step') this.sound.playStep();
+      else if (ev.type === 'slash') {
+        this.sound.playSlash(ev.isHeavy, ev.isSenku);
+        if (ev.isSenku) this.addCameraShake(0.15);
+      } else if (ev.type === 'shoot') {
+        this.sound.playShoot(ev.triggerId);
+        if (ev.triggerId === 'ibis') this.addCameraShake(0.12);
+      } else if (ev.type === 'grasshopper') this.sound.playGrasshopper();
+      else if (ev.type === 'explosion') {
+        this.sound.playExplosion();
+        this.addCameraShake(0.16);
+      } else if (ev.type === 'shieldBreak') {
+        this.sound.playShieldBreak();
+        this.addCameraShake(0.18);
+      }
+    });
+
+    this.events.on('banner', ({ text }) => {
+      this.hud.showBanner(text);
+    });
+
+    this.events.on('feed', ({ text, type }) => {
+      this.hud.pushFeed(text, type);
+    });
+
+    this.events.on('bailout', ({ victim, attacker }) => {
+      const by = attacker ? `（撃破: ${attacker.name}）` : '';
+      this.hud.pushFeed(`⚡ ${victim.name} がベイルアウト！${by}`, 'bailout');
+      this.sound.playBailOut();
+      if (victim.isPlayer) {
+        this.hud.showBanner('TRION DEPLETED — BAIL OUT!', 2.2);
+      }
+    });
+
+    // ---- オンラインPvPイベント購読 ----
+    this.events.on('net:state', (s) => {
+      if (!this.isPvP || (this.mode !== 'playing' && this.mode !== 'ending')) return;
+      const f = this.fighters.find((x) => x.id === s.id);
+      if (f && f.isRemote) f.applyRemoteState(s);
+    });
+
+    this.events.on('net:aiStates', (msg) => {
+      if (!this.isPvP || !Array.isArray(msg?.states)) return;
+      for (const s of msg.states) {
+        const f = this.fighters.find((x) => x.id === s.id);
+        if (f && f.isRemote) f.applyRemoteState(s);
+      }
+    });
+
+    this.events.on('net:action', (action) => {
+      if (!this.isPvP || (this.mode !== 'playing' && this.mode !== 'ending')) return;
+      this.triggers.replayRemoteAction(action, this.fighters);
+    });
+
+    this.events.on('net:damageEvent', (ev) => {
+      if (!this.isPvP) return;
+      this._applyNetworkDamageEvent(ev);
+    });
+
+    this.events.on('net:playerDisconnected', (ev) => {
+      if (!this.isPvP) return;
+      const f = this.fighters.find((x) => x.id === ev.fighterId);
+      if (f && f.alive) {
+        f.trion = 0;
+        f.alive = false;
+        f.bailedOut = true;
+        f.shieldActive = false;
+        f.bagwormActive = false;
+        f.model.root.visible = false;
+        this.effects.spawnBailOut(f.position.clone(), f.team);
+        this.sound.playBailOut();
+        this.hud.pushFeed(`🔌 ${ev.name || f.name} が切断（ベイルアウト扱い）`, 'warn');
+      }
+      if (ev.hostChanged && ev.newHostId) {
+        this._handleHostPromotion(ev.newHostId);
+      }
+    });
+
+    this.events.on('net:hostChanged', (ev) => {
+      if (!this.isPvP || !ev?.newHostId) return;
+      this._handleHostPromotion(ev.newHostId);
+    });
+
+    this.events.on('net:matchOver', (ev) => {
+      if (!this.isPvP || this.mode === 'finished') return;
+      this._pvpFinalScoreboard = ev.scoreboard || null;
+      if (Array.isArray(ev.scoreboard)) {
+        for (const row of ev.scoreboard) {
+          const f = this.fighters.find((x) => x.id === row.id);
+          if (f) {
+            f.kills = row.kills ?? f.kills;
+            f.damageDealt = row.damageDealt ?? f.damageDealt;
+            f.alive = Boolean(row.alive);
+            f.trion = row.trion ?? f.trion;
+          }
+        }
+      }
+      this.matchVictory = ev.winnerTeam === this.myNetTeam;
+      if (typeof ev.elapsedSec === 'number') this.elapsedSec = ev.elapsedSec;
+      if (this.mode !== 'ending') {
+        this.mode = 'ending';
+        this.endDelayTimer = 1.65;
+      }
+    });
+  }
+
+  isPvPHost() {
+    return Boolean(this.isPvP && this.net && this.pvpHostId === this.net.clientId);
+  }
+
+  _handleHostPromotion(newHostId) {
+    this.pvpHostId = newHostId;
+    if (this.isPvPHost()) {
+      const diffDef = getDifficultyDef('normal');
+      for (const f of this.fighters) {
+        if (f.isAI && f.alive && f.isRemote) {
+          f.isRemote = false;
+          this.aiControllers.push(new AIController(f, f.aiRole || 'allrounder', diffDef));
+        }
+      }
+      this.hud.pushFeed('★ ホスト権限を引き継ぎました', 'normal');
+    }
+  }
+
+  _applyNetworkDamageEvent(ev) {
+    const target = this.fighters.find((x) => x.id === ev.targetId);
+    const attacker = this.fighters.find((x) => x.id === ev.attackerId);
+    if (!target) return;
+
+    target.trion = Math.max(0, Math.round(ev.trion));
+    target.shieldHp = Math.max(0, Number(ev.shieldHp) || 0);
+    if (attacker && attacker.id !== target.id) {
+      attacker.kills = ev.attackerKills ?? attacker.kills;
+      attacker.damageDealt = ev.attackerDamageDealt ?? attacker.damageDealt;
+    }
+
+    const hitPos = Array.isArray(ev.hitPos)
+      ? new THREE.Vector3(ev.hitPos[0], ev.hitPos[1], ev.hitPos[2])
+      : target.getCenterPosition();
+
+    if (ev.blocked) {
+      const fwd = target.getForwardVector();
+      this.effects.spawnShieldBlock(
+        target.getCenterPosition().addScaledVector(fwd, 0.95),
+        target.shieldSource === 'raygust' ? 0x38bdf8 : 0x22ff88,
+        hitPos
+      );
+      target.model.triggerShieldPulse();
+    }
+
+    if (ev.shieldBroken) {
+      target.shieldActive = false;
+      target.shieldBrokenTimer = 3.5;
+      this.sound.playShieldBreak();
+      this.hud.pushFeed(`${target.name} のシールドが破壊された！（再展開3.5秒不可）`, 'warn');
+      if (target.isPlayer) this.addCameraShake(0.18);
+    }
+
+    if (ev.applied > 0) {
+      target.model.triggerHitFlash();
+    }
+
+    if (target.isPlayer && (ev.applied > 0 || ev.blocked)) {
+      this.events.emit('playerDamaged', { amount: ev.applied, blocked: Boolean(ev.blocked) });
+      if (attacker && attacker.id === target.id && ev.applied > 0) {
+        this.hud.pushFeed(`⚠ メテオラの至近爆風を受けた！ (-${ev.applied})`, 'warn');
+      }
+    }
+
+    if (attacker && attacker.isPlayer && attacker.id !== target.id) {
+      this.events.emit('playerHit', {
+        target,
+        damage: ev.applied,
+        blocked: Boolean(ev.blocked),
+        position: hitPos,
+      });
+    }
+
+    if (ev.bailedOut && target.alive) {
+      target.alive = false;
+      target.bailedOut = true;
+      target.shieldActive = false;
+      target.bagwormActive = false;
+      target.model.root.visible = false;
+      this.effects.spawnBailOut(target.position.clone(), target.team);
+      this.events.emit('bailout', { victim: target, attacker });
+    }
+  }
+
+  _clearSceneWorld() {
+    this.triggers.clear();
+    this.triggers.pvpCallbacks = null;
+    this.effects.clear();
+    for (const f of this.fighters) {
+      this.scene.remove(f.model.root);
+    }
+    this.fighters = [];
+    this.aiControllers = [];
+    this.player = null;
+    this.isPvP = false;
+    this.pvpHostId = null;
+    this._pvpFinalScoreboard = null;
+    this._netStateAccum = 0;
+    this._netAiAccum = 0;
+
+    if (this.mapGroup) {
+      this.scene.remove(this.mapGroup);
+      this.mapGroup = null;
+    }
+  }
+
+  _loadPreviewMap(mapId) {
+    this._clearSceneWorld();
+    const mapDef = getMapDef(mapId);
+    this.mapGroup = MapBuilder.build(this.scene, this.physics, mapDef);
+    this.mode = 'menu';
+  }
+
+  startMatch(config) {
+    this._clearSceneWorld();
+
+    const mapDef = getMapDef(config.mapId);
+    const modeDef = GAME_MODES.find((m) => m.id === config.modeId) || GAME_MODES[0];
+    const diffDef = getDifficultyDef(config.difficultyId);
+    const allyDiffDef = getDifficultyDef('normal');
+    this.mapGroup = MapBuilder.build(this.scene, this.physics, mapDef);
+
+    // プレイヤー生成
+    const playerSpawn = mapDef.spawns.ally[0];
+    this.player = new Fighter({
+      id: 'player',
+      name: 'PLAYER (YOU)',
+      team: TEAMS.ALLY,
+      isPlayer: true,
+      appearanceIndex: 0,
+      stats: config.stats,
+      loadout: config.loadout,
+      spawn: playerSpawn,
+    });
+    this.fighters.push(this.player);
+    this.scene.add(this.player.model.root);
+
+    // 味方AI（3vs3時）
+    const allyArchetypes = ['attacker', 'shooter'];
+    const allyNames = ['ALLY-01 [近接]', 'ALLY-02 [射手]'];
+    for (let i = 1; i < modeDef.teamSize; i++) {
+      const arch = AI_ARCHETYPES[allyArchetypes[(i - 1) % allyArchetypes.length]];
+      const ally = new Fighter({
+        id: `ally_${i}`,
+        name: allyNames[(i - 1) % allyNames.length],
+        team: TEAMS.ALLY,
+        isPlayer: false,
+        appearanceIndex: i,
+        damageScale: allyDiffDef.damageMult,
+        stats: arch.stats,
+        loadout: arch.loadout,
+        spawn: mapDef.spawns.ally[i],
+      });
+      this.fighters.push(ally);
+      this.scene.add(ally.model.root);
+      this.aiControllers.push(new AIController(ally, arch.role, allyDiffDef));
+    }
+
+    // 敵AI（1vs1時はオールラウンダー、3vs3時はアタッカー・シューター・オールラウンダーの3機編成）
+    const enemyOrder = modeDef.teamSize === 1 ? ['allrounder'] : ['attacker', 'shooter', 'allrounder'];
+    const enemyNames =
+      modeDef.teamSize === 1
+        ? [`CPU [${diffDef.id.toUpperCase()}]`]
+        : ['ENEMY-01 [近接]', 'ENEMY-02 [射手]', 'ENEMY-03 [万能]'];
+
+    for (let i = 0; i < modeDef.teamSize; i++) {
+      const arch = AI_ARCHETYPES[enemyOrder[i]];
+      const enemy = new Fighter({
+        id: `enemy_${i}`,
+        name: enemyNames[i],
+        team: TEAMS.ENEMY,
+        isPlayer: false,
+        appearanceIndex: i,
+        damageScale: diffDef.damageMult,
+        stats: arch.stats,
+        loadout: arch.loadout,
+        spawn: mapDef.spawns.enemy[i],
+      });
+      this.fighters.push(enemy);
+      this.scene.add(enemy.model.root);
+      this.aiControllers.push(new AIController(enemy, arch.role, diffDef));
+    }
+
+    this.elapsedSec = 0;
+    this.endDelayTimer = 0;
+    this.mode = 'playing';
+    this.paused = false;
+
+    this.hud.initMatch(modeDef, mapDef, this.player, this.fighters);
+    document.getElementById('hud-ping-pill')?.classList.add('hidden');
+    this.hud.show();
+    this.hud.showBanner('TRIGGER ON — COMBAT START', 1.8);
+    this.hud.pushFeed(`ステージ「${mapDef.name}」で戦闘開始！`, 'normal');
+
+    this.sound.unlock();
+    this.sound.playTriggerOn();
+    this.sound.startBgm();
+
+    this.input.enabled = true;
+    this.input.requestPointerLock();
+  }
+
+  /**
+   * オンラインPvP対戦を開始する（1vs1 / 2vs2 / 3vs3・AI自動補充対応）。
+   */
+  startPvPMatch(matchPayload, net) {
+    this._clearSceneWorld();
+
+    this.isPvP = true;
+    this.net = net;
+    this.pvpHostId = matchPayload.hostId;
+
+    const mapDef = getMapDef(matchPayload.mapId);
+    const modeDef = {
+      id: `pvp_${matchPayload.format}`,
+      name: `ONLINE ${String(matchPayload.format || '1v1').toUpperCase()} PvP`,
+      teamSize: matchPayload.teamSize || 1,
+    };
+    this.mapGroup = MapBuilder.build(this.scene, this.physics, mapDef);
+
+    const meEntry = matchPayload.fighters.find((f) => f.id === net.clientId);
+    this.myNetTeam = meEntry ? meEntry.team : 'A';
+    const amHost = this.isPvPHost();
+    const aiDiff = getDifficultyDef('normal');
+
+    for (const entry of matchPayload.fighters) {
+      const isMe = entry.id === net.clientId;
+      const visualTeam = entry.team === this.myNetTeam ? TEAMS.ALLY : TEAMS.ENEMY;
+      const spawnPool = entry.team === 'A' ? mapDef.spawns.ally : mapDef.spawns.enemy;
+      const spawn = spawnPool[entry.slot % spawnPool.length];
+      const isLocalAI = Boolean(entry.isAI && amHost);
+      const isRemote = !isMe && !isLocalAI;
+
+      const fighter = new Fighter({
+        id: entry.id,
+        name: isMe ? `${entry.name} (YOU)` : entry.name,
+        team: visualTeam,
+        netTeam: entry.team,
+        isPlayer: isMe,
+        isRemote,
+        isAI: Boolean(entry.isAI),
+        aiRole: entry.role || 'allrounder',
+        appearanceIndex: entry.slot || 0,
+        damageScale: entry.isAI ? aiDiff.damageMult : 1.0,
+        stats: entry.stats,
+        loadout: entry.loadout,
+        spawn,
+      });
+
+      this.fighters.push(fighter);
+      this.scene.add(fighter.model.root);
+      if (isMe) this.player = fighter;
+      if (isLocalAI) {
+        this.aiControllers.push(new AIController(fighter, entry.role || 'allrounder', aiDiff));
+      }
+    }
+
+    // TriggerSystemにPvPネットワークコールバックを接続
+    this.triggers.pvpCallbacks = {
+      onAction: (actionPayload) => {
+        if (this.net) this.net.sendAction(actionPayload);
+      },
+      onWallDamage: (solidIndex, damage) => {
+        if (this.net) {
+          this.net.sendAction({
+            actorId: this.net.clientId,
+            kind: 'wall_damage',
+            solidIndex,
+            damage: Math.round(damage),
+          });
+        }
+      },
+      onHit: ({ target, attacker, rawDamage, fromPos, extraPierce, shieldDamageBonus, hitPos }) => {
+        if (!this.net || !target || !target.alive) return;
+        const evalRes = target.evaluateIncomingDamage(rawDamage, attacker, fromPos, extraPierce, shieldDamageBonus);
+        this.net.sendDamageReport({
+          attackerId: attacker ? attacker.id : this.net.clientId,
+          targetId: target.id,
+          applied: evalRes.applied,
+          blocked: evalRes.blocked,
+          shieldHp: evalRes.shieldHpAfter,
+          shieldBroken: evalRes.shieldBroken,
+          hitPos: hitPos ? [hitPos.x, hitPos.y, hitPos.z] : null,
+        });
+      },
+    };
+
+    this.elapsedSec = 0;
+    this.endDelayTimer = 0;
+    this.mode = 'playing';
+    this.paused = false;
+
+    this.hud.initMatch(modeDef, mapDef, this.player, this.fighters);
+    document.getElementById('hud-ping-pill')?.classList.remove('hidden');
+    this.hud.show();
+    this.hud.showBanner(`ONLINE PvP [${matchPayload.roomId}] — TRIGGER ON!`, 2.0);
+    this.hud.pushFeed(`オンライン対戦開始！（ルーム ${matchPayload.roomId} / ${mapDef.name}）`, 'normal');
+
+    this.sound.unlock();
+    this.sound.playTriggerOn();
+    this.sound.startBgm();
+
+    this.input.enabled = true;
+    this.input.requestPointerLock();
+  }
+
+  returnToMenu() {
+    this.sound.stopBgm();
+    this.input.enabled = false;
+    this.input.exitPointerLock();
+    this.hud.hide();
+    this._loadPreviewMap('cyber_arena');
+  }
+
+  setPaused(paused) {
+    if (this.mode !== 'playing') return;
+    this.paused = paused;
+    this.hud.setPaused(paused);
+  }
+
+  _onResize() {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+    if (this.composer) {
+      this.composer.setSize(w, h);
+    }
+    if (this.bloomPass) {
+      this.bloomPass.setSize(w, h);
+    }
+  }
+
+  _loop() {
+    requestAnimationFrame(() => this._loop());
+    const now = performance.now();
+    const dt = Math.min(0.05, (now - this._lastTime) / 1000);
+    this._lastTime = now;
+    this._worldClock += dt;
+
+    if (this.mapGroup && this.mapGroup.userData.update) {
+      this.mapGroup.userData.update(dt, this._worldClock);
+    }
+
+    if (this.mode === 'menu') {
+      this.menuOrbitAngle += dt * 0.14;
+      const r = 34;
+      this.camera.position.set(Math.cos(this.menuOrbitAngle) * r, 16, Math.sin(this.menuOrbitAngle) * r);
+      this.camera.lookAt(0, 2, 0);
+      this._renderFrame();
+      return;
+    }
+
+    if ((this.mode === 'playing' || this.mode === 'ending') && (this.isPvP || !this.paused)) {
+      this._stepSimulation(dt);
+    }
+
+    this._renderFrame();
+  }
+
+  _stepSimulation(dt) {
+    if (this.mode === 'playing') {
+      this.elapsedSec += dt;
+    }
+
+    // 1. プレイヤー入力＆更新
+    const rawFrameInput = this.input.consumeFrame();
+    const frameInput = this.isPvP && this.paused
+      ? {
+          forward: 0, right: 0, mouseDX: 0, mouseDY: 0,
+          mainDown: false, subDown: false,
+          mainJustPressed: false, mainJustReleased: false,
+          subJustPressed: false, subJustReleased: false,
+          jumpPressed: false, stepPressed: false, modeTogglePressed: false,
+          pendingMainSlot: null, pendingSubSlot: null, pendingSubDelta: 0,
+        }
+      : rawFrameInput;
+
+    if (this.player && this.player.alive) {
+      const sensMult = this.player.isScoped() ? 0.42 : 1.0;
+      this.player.yaw -= frameInput.mouseDX * this.mouseSensitivity * sensMult;
+      this.player.pitch = Math.max(
+        -1.08,
+        Math.min(1.08, this.player.pitch - frameInput.mouseDY * this.mouseSensitivity * sensMult)
+      );
+
+      const prevStepCd = this.player.stepCooldownTimer;
+      this.player.updateMovement(
+        dt,
+        {
+          forward: frameInput.forward,
+          right: frameInput.right,
+          jump: frameInput.jumpPressed,
+          step: frameInput.stepPressed,
+        },
+        this.physics,
+        this.effects
+      );
+      if (this.player.stepCooldownTimer > prevStepCd) {
+        this.sound.playStep();
+        if (this.isPvP && this.net) {
+          const cp = this.player.getCenterPosition();
+          this.net.sendAction({
+            actorId: this.player.id,
+            kind: 'step',
+            pos: [cp.x, cp.y, cp.z],
+          });
+        }
+      }
+
+      // カメラを最新プレイヤー座標へ同期し、画面中央クロスヘアの照準ワールド座標を計算
+      this._updateTPSCamera(this.player, dt);
+      const aimPoint = this._computeCrosshairAimPoint();
+
+      this.triggers.updateFighterTriggers(this.player, frameInput, dt, this.fighters, aimPoint, this.aimAssistEnabled);
+
+      // PvP時：自機の状態を25Hz（40ms間隔）で送信
+      if (this.isPvP && this.net) {
+        this._netStateAccum += dt;
+        if (this._netStateAccum >= 0.04) {
+          this._netStateAccum = 0;
+          this.net.sendState(this.player.serializeNetState());
+        }
+      }
+    } else {
+      // プレイヤーがベイルアウト後（3v3残存味方観戦 or 終了演出カメラ）
+      const anchor = this.fighters.find((f) => f.alive && f.team === TEAMS.ALLY) || this.player;
+      if (anchor) {
+        this.menuOrbitAngle += dt * 0.5;
+        this.camera.position.set(
+          anchor.position.x + Math.cos(this.menuOrbitAngle) * 11,
+          anchor.position.y + 7.5,
+          anchor.position.z + Math.sin(this.menuOrbitAngle) * 11
+        );
+        this.camera.lookAt(anchor.position.x, anchor.position.y + 1.4, anchor.position.z);
+      }
+    }
+
+    // 2. AI行動＆移動＆トリガー更新（PvP時はホストのみAI補充枠を演算）
+    for (const ai of this.aiControllers) {
+      if (!ai.fighter.alive) continue;
+      const decision = ai.update(dt, this.fighters, this.physics);
+      ai.fighter.updateMovement(dt, decision.move, this.physics, this.effects);
+      this.triggers.updateFighterTriggers(ai.fighter, decision.trigger, dt, this.fighters, decision.aimPoint);
+    }
+
+    // PvPホスト時：補充AIの状態を20Hz（50ms間隔）で同期配信
+    if (this.isPvP && this.net && this.isPvPHost() && this.aiControllers.length > 0) {
+      this._netAiAccum += dt;
+      if (this._netAiAccum >= 0.05) {
+        this._netAiAccum = 0;
+        const states = this.aiControllers
+          .filter((ai) => ai.fighter.alive)
+          .map((ai) => ai.fighter.serializeNetState());
+        if (states.length > 0) this.net.sendAiStates(states);
+      }
+    }
+
+    // 2.5 オンラインPvPリモート機体の滑らかな補間更新（Lerp / Slerp）
+    if (this.isPvP) {
+      for (const f of this.fighters) {
+        if (f.isRemote && f.alive) {
+          f.updateRemoteInterpolation(dt, this.effects);
+        }
+      }
+    }
+
+    // 3. プロジェクタイル＆エフェクト更新
+    this.triggers.updateProjectiles(dt, this.fighters);
+    this.effects.update(dt);
+
+    // 3.5 頭上3Dトリオンバーの更新（壁裏・バッグワーム敵は非表示）
+    const viewerEye = this.player ? this.player.getEyePosition() : this.camera.position;
+    for (const f of this.fighters) {
+      if (f.isPlayer) continue;
+      if (!f.alive) {
+        f.model.updateOverheadBar(this.camera, 0, false);
+        continue;
+      }
+      const isAlly = f.team === TEAMS.ALLY;
+      const visible =
+        isAlly ||
+        (!f.bagwormActive && this.physics.hasLineOfSight(viewerEye, f.getCenterPosition()));
+      f.model.updateOverheadBar(this.camera, f.trion / f.maxTrion, visible);
+    }
+
+    // 4. HUD & レーダー更新
+    this.hud.setAimAssistActive(this.aimAssistActive);
+    this.hud.update(dt, this.elapsedSec, this.player, this.fighters, this.physics, this.camera);
+
+    // 5. 勝敗判定（オフラインCPU戦はローカル判定／オンラインPvPはサーバー確定のnet:matchOverで終了）
+    if (this.mode === 'playing' && !this.isPvP) {
+      const aliveAllies = this.fighters.filter((f) => f.team === TEAMS.ALLY && f.alive).length;
+      const aliveEnemies = this.fighters.filter((f) => f.team === TEAMS.ENEMY && f.alive).length;
+
+      if (aliveEnemies === 0 || aliveAllies === 0) {
+        this.mode = 'ending';
+        this.matchVictory = aliveEnemies === 0;
+        this.endDelayTimer = 1.65; // ベイルアウト光の柱を見届ける余韻
+      }
+    } else if (this.mode === 'ending') {
+      this.endDelayTimer -= dt;
+      if (this.endDelayTimer <= 0) {
+        const wasPvP = this.isPvP;
+        this.mode = 'finished';
+        this.sound.stopBgm();
+        this.sound.playResult(this.matchVictory);
+        this.input.enabled = false;
+        this.input.exitPointerLock();
+        this.hud.hide();
+        if (this.onMatchFinished) {
+          this.onMatchFinished({
+            victory: this.matchVictory,
+            elapsedSec: this.elapsedSec,
+            player: this.player,
+            fighters: this.fighters,
+            isPvP: wasPvP,
+          });
+        }
+      }
+    }
+  }
+
+  /**
+   * 肩越し背面TPSカメラ（壁裏めり込み防止＋近距離カメラ引き＋自キャラ半透明化＋スコープ倍率対応）
+   */
+  _updateTPSCamera(fighter, dt = 0.016) {
+    const scoped = fighter.isScoped();
+    const speedBoost = fighter.stepTimer > 0 || (!fighter.grounded && fighter.velocity.y > 6);
+    const targetFov = scoped ? 26 : speedBoost ? 71 : 64;
+    if (Math.abs(this.camera.fov - targetFov) > 0.1) {
+      this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 11);
+      this.camera.updateProjectionMatrix();
+    }
+
+    // 最寄りの生存敵との距離を計測（近距離時のカメラ引き・自キャラ半透明化に使用）
+    let nearestEnemyDist = Infinity;
+    for (const f of this.fighters) {
+      if (!f.alive || f.team === fighter.team) continue;
+      const d = fighter.position.distanceTo(f.position);
+      if (d < nearestEnemyDist) nearestEnemyDist = d;
+    }
+
+    const targetCloseFactor = scoped ? 0 : Math.max(0, Math.min(1, (7.2 - nearestEnemyDist) / 5.0));
+    this._closeCamFactor += (targetCloseFactor - this._closeCamFactor) * Math.min(1, dt * 7);
+
+    const pivotY = 1.68 + this._closeCamFactor * 0.36;
+    const shoulderOffset = scoped ? 0.32 : 0.76 + this._closeCamFactor * 0.24;
+    const pivot = new THREE.Vector3(fighter.position.x, fighter.position.y + pivotY, fighter.position.z);
+    const right = new THREE.Vector3(Math.cos(fighter.yaw), 0, -Math.sin(fighter.yaw));
+    const shoulderTarget = pivot.clone().addScaledVector(right, shoulderOffset);
+
+    const cosP = Math.cos(fighter.pitch);
+    const sinP = Math.sin(fighter.pitch);
+    // カメラはキャラクターの背面方向 (+sin(yaw), -sin(pitch), +cos(yaw)) へ配置
+    const backDir = new THREE.Vector3(
+      Math.sin(fighter.yaw) * cosP,
+      -sinP,
+      Math.cos(fighter.yaw) * cosP
+    ).normalize();
+
+    const idealDist = scoped ? 1.85 : 4.75 + this._closeCamFactor * 1.45;
+    const hit = this.physics.raycast(shoulderTarget, backDir, idealDist);
+    const actualDist = hit ? Math.max(0.65, hit.distance - 0.25) : idealDist;
+
+    this.camera.position.copy(shoulderTarget).addScaledVector(backDir, actualDist);
+    this.camera.position.y = Math.max(0.45, this.camera.position.y);
+
+    // 爆発・狙撃・被弾時の軽快なタクティカルカメラシェイク
+    if (this._cameraShake > 0.002) {
+      this.camera.position.x += (Math.random() - 0.5) * this._cameraShake;
+      this.camera.position.y += (Math.random() - 0.5) * this._cameraShake;
+      this._cameraShake = Math.max(0, this._cameraShake - dt * 1.15);
+    }
+
+    const lookPoint = shoulderTarget.clone().addScaledVector(fighter.getAimDirection(), 42);
+    this.camera.lookAt(lookPoint);
+
+    // 近距離戦（敵が6m以内）や壁際でカメラが近づいたときに自キャラを半透明化して照準を見やすくする
+    let targetOpacity = 1.0;
+    if (scoped) {
+      targetOpacity = 0.24;
+    } else if (actualDist < 3.4 || nearestEnemyDist < 5.8) {
+      const distAlpha = actualDist < 3.4 ? 0.28 + ((actualDist - 0.65) / 2.75) * 0.52 : 1.0;
+      const enemyAlpha = nearestEnemyDist < 5.8 ? 0.34 + Math.max(0, (nearestEnemyDist - 1.8) / 4.0) * 0.56 : 1.0;
+      targetOpacity = Math.min(distAlpha, enemyAlpha);
+    }
+    this._selfOpacity += (targetOpacity - this._selfOpacity) * Math.min(1, dt * 10);
+    fighter.model.setSelfOpacity(this._selfOpacity);
+  }
+
+  /**
+   * 画面中央クロスヘアのレイから正確な3D照準ポイントを算出。
+   * エイムアシスト有効時は照準付近の敵へ弱く吸い付かせる。
+   */
+  _computeCrosshairAimPoint() {
+    const origin = this.camera.position.clone();
+    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    const hit = this.physics.raycast(origin, dir, 90);
+    const rawPoint = hit ? hit.point : origin.clone().addScaledVector(dir, 90);
+
+    this.aimAssistActive = false;
+    if (!this.aimAssistEnabled || !this.player || !this.player.alive) {
+      return rawPoint;
+    }
+
+    const playerEye = this.player.getEyePosition();
+    const maxAngleRad = (8.5 * Math.PI) / 180;
+    const minCos = Math.cos(maxAngleRad);
+
+    let bestTarget = null;
+    let bestDot = minCos;
+    let bestCenter = null;
+
+    for (const f of this.fighters) {
+      if (!f.alive || f.team === this.player.team) continue;
+      const center = f.getCenterPosition();
+      const toEnemyFromCam = new THREE.Vector3().subVectors(center, origin);
+      const dist = toEnemyFromCam.length();
+      if (dist > 62 || dist < 1.0) continue;
+
+      const dot = dir.dot(toEnemyFromCam.divideScalar(dist));
+      if (dot > bestDot && this.physics.hasLineOfSight(playerEye, center)) {
+        bestDot = dot;
+        bestTarget = f;
+        bestCenter = center;
+      }
+    }
+
+    if (bestTarget && bestCenter) {
+      this.aimAssistActive = true;
+      // 敵の移動方向へわずかに先読みしつつ、78%の強さで自然に吸い付かせる
+      const leadPos = bestCenter.clone().addScaledVector(bestTarget.velocity, 0.08);
+      const rawAtEnemyDist = origin.clone().addScaledVector(dir, origin.distanceTo(bestCenter));
+      return rawAtEnemyDist.lerp(leadPos, 0.78);
+    }
+
+    return rawPoint;
+  }
+}
