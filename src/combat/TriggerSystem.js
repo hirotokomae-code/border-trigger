@@ -1,0 +1,989 @@
+import * as THREE from 'three';
+import { TRIGGER_CATEGORIES, getTriggerDef } from '../config/triggers.js';
+import { Projectile } from '../entities/Projectile.js';
+
+/**
+ * 同時起動制限（Main 1 + Sub 1）と初期6種トリガーの戦闘ロジックを統括するシステム。
+ * トリガー種別ごとの処理を分離しているため、新トリガーの追加が容易。
+ */
+export class TriggerSystem {
+  constructor(scene, physics, effects, events) {
+    this.scene = scene;
+    this.physics = physics;
+    this.effects = effects;
+    this.events = events;
+    this.projectiles = [];
+    this.pvpCallbacks = null;
+  }
+
+  clear() {
+    for (const p of this.projectiles) {
+      this.scene.remove(p.mesh);
+    }
+    this.projectiles = [];
+  }
+
+  /**
+   * 1体のキャラクターのMain/Subトリガー入力を処理する。
+   */
+  updateFighterTriggers(fighter, input, dt, allFighters, aimTargetPoint = null, aimAssistEnabled = false) {
+    if (!fighter.alive) return;
+
+    // スロット切替処理
+    let switched = false;
+    if (input.pendingMainSlot !== null && input.pendingMainSlot !== undefined) {
+      switched = fighter.switchSlot('main', input.pendingMainSlot) || switched;
+    }
+    if (input.pendingSubSlot !== null && input.pendingSubSlot !== undefined) {
+      switched = fighter.switchSlot('sub', input.pendingSubSlot) || switched;
+    }
+    if (input.pendingSubDelta) {
+      switched = fighter.cycleSlot('sub', input.pendingSubDelta) || switched;
+    }
+    if (switched && fighter.isPlayer && this.events) {
+      this.events.emit('sfx', { type: 'slotSwitch' });
+    }
+    if (input.modeTogglePressed) {
+      const msg = fighter.toggleMode();
+      if (msg && fighter.isPlayer) {
+        this.events.emit('banner', { text: msg });
+        this.events.emit('sfx', { type: 'modeToggle' });
+      }
+    }
+
+    // ハウンドのロックオン更新
+    this._updateLockOn(fighter, dt, allFighters);
+
+    // シールド展開状態リセット（入力に応じて再評価）
+    let wantShield = false;
+    let shieldHand = null;
+    let shieldSource = 'shield';
+
+    // 切替硬直中は使用不可
+    if (fighter.switchLockTimer > 0) {
+      fighter.shieldActive = false;
+      fighter.shieldHand = null;
+      return;
+    }
+
+    const hands = [
+      {
+        hand: 'main',
+        down: Boolean(input.mainDown),
+        pressed: Boolean(input.mainJustPressed),
+        released: Boolean(input.mainJustReleased),
+      },
+      {
+        hand: 'sub',
+        down: Boolean(input.subDown),
+        pressed: Boolean(input.subJustPressed),
+        released: Boolean(input.subJustReleased),
+      },
+    ];
+
+    for (const h of hands) {
+      const triggerId = fighter.getActiveTriggerId(h.hand);
+      const def = getTriggerDef(triggerId);
+
+      if (def.category === TRIGGER_CATEGORIES.DEFENSE) {
+        if (h.pressed && fighter.shieldBrokenTimer > 0 && fighter.isPlayer && this.events) {
+          this.events.emit('banner', {
+            text: `シールド破壊中！（再展開まで ${fighter.shieldBrokenTimer.toFixed(1)}秒）`,
+          });
+        }
+        if (h.down && fighter.shieldBrokenTimer <= 0 && fighter.shieldHp > 4) {
+          wantShield = true;
+          shieldHand = h.hand;
+          shieldSource = 'shield';
+        }
+      } else if (def.category === TRIGGER_CATEGORIES.HYBRID) {
+        // レイガスト：モードに応じてシールド展開 or ブレード斬撃
+        const rMode = fighter.getRaygustMode();
+        if (rMode.id === 'shield') {
+          fighter.charging[h.hand] = false;
+          fighter.chargeTime[h.hand] = 0;
+          fighter.chargeProgress[h.hand] = 0;
+          if (h.pressed && fighter.shieldBrokenTimer > 0 && fighter.isPlayer && this.events) {
+            this.events.emit('banner', {
+              text: `シールド破壊中！（再展開まで ${fighter.shieldBrokenTimer.toFixed(1)}秒）`,
+            });
+          }
+          if (h.down && fighter.shieldBrokenTimer <= 0 && fighter.shieldHp > 4) {
+            wantShield = true;
+            shieldHand = h.hand;
+            shieldSource = 'raygust';
+          }
+        } else {
+          this._handleMelee(fighter, h, def, dt, allFighters, aimAssistEnabled);
+        }
+      } else if (def.category === TRIGGER_CATEGORIES.MELEE) {
+        this._handleMelee(fighter, h, def, dt, allFighters, aimAssistEnabled);
+      } else if (def.category === TRIGGER_CATEGORIES.SHOOTER) {
+        this._handleShooter(fighter, h, def, dt, aimTargetPoint);
+      } else if (def.category === TRIGGER_CATEGORIES.SNIPER) {
+        this._handleSniper(fighter, h, def, allFighters, aimTargetPoint);
+      } else if (def.category === TRIGGER_CATEGORIES.OPTION) {
+        this._handleOption(fighter, h, def, input, allFighters);
+      }
+    }
+
+    fighter.shieldActive = wantShield;
+    fighter.shieldHand = shieldHand;
+    fighter.shieldSource = shieldSource;
+  }
+
+  _updateLockOn(fighter, dt, allFighters) {
+    const hasHound =
+      fighter.getActiveTriggerId('main') === 'hound' ||
+      fighter.getActiveTriggerId('sub') === 'hound';
+
+    if (!hasHound) {
+      fighter.lockedTarget = null;
+      fighter.lockProgress = 0;
+      return;
+    }
+
+    const def = getTriggerDef('hound');
+    const eye = fighter.getEyePosition();
+    const aimDir = fighter.getAimDirection();
+    const minCos = Math.cos((def.lockAngleDeg * Math.PI) / 180);
+
+    let bestTarget = null;
+    let bestScore = -1;
+
+    for (const other of allFighters) {
+      if (!other.alive || other.team === fighter.team) continue;
+      const toEnemy = new THREE.Vector3().subVectors(other.getCenterPosition(), eye);
+      const dist = toEnemy.length();
+      if (dist > def.lockRange || dist < 1.2) continue;
+      toEnemy.divideScalar(dist);
+
+      const dot = aimDir.dot(toEnemy);
+      if (dot < minCos) continue;
+      if (!this.physics.hasLineOfSight(eye, other.getCenterPosition())) continue;
+
+      const score = dot - dist * 0.002;
+      if (score > bestScore) {
+        bestScore = score;
+        bestTarget = other;
+      }
+    }
+
+    if (bestTarget) {
+      if (fighter.lockedTarget !== bestTarget) {
+        fighter.lockedTarget = bestTarget;
+        fighter.lockProgress = 0.25;
+      }
+      fighter.lockProgress = Math.min(1, fighter.lockProgress + dt / fighter.derived.lockOnTime);
+    } else {
+      fighter.lockedTarget = null;
+      fighter.lockProgress = 0;
+    }
+  }
+
+  /**
+   * 弧月・スコーピオンの近接斬撃処理（短押し連続斬撃 / 長押しチャージ斬撃）
+   */
+  _handleMelee(fighter, h, def, dt, allFighters, aimAssistEnabled = false) {
+    if (fighter.cooldowns[h.hand] > 0) {
+      fighter.charging[h.hand] = false;
+      fighter.chargeTime[h.hand] = 0;
+      fighter.chargeProgress[h.hand] = 0;
+      return;
+    }
+
+    if (h.pressed) {
+      fighter.charging[h.hand] = true;
+      fighter.chargeTime[h.hand] = 0;
+    }
+
+    if (fighter.charging[h.hand] && h.down) {
+      fighter.chargeTime[h.hand] += dt;
+      fighter.chargeProgress[h.hand] = Math.min(1, fighter.chargeTime[h.hand] / def.chargeTime);
+    }
+
+    if (fighter.charging[h.hand] && (h.released || !h.down)) {
+      const isHeavy = fighter.chargeTime[h.hand] >= def.chargeTime;
+      fighter.charging[h.hand] = false;
+      fighter.chargeTime[h.hand] = 0;
+      fighter.chargeProgress[h.hand] = 0;
+      this._executeMeleeSlash(fighter, h.hand, def, isHeavy, allFighters, aimAssistEnabled);
+    }
+  }
+
+  _executeMeleeSlash(fighter, hand, def, isHeavy, allFighters, aimAssistEnabled = false) {
+    // スコーピオンのトリオン量依存リーチ・連撃速度微補正（緩やかなカーブに調整）
+    const trionReachBonus = def.trionReachScaling ? fighter.stats.trion * def.trionReachScaling : 0;
+    const trionCdMult = def.id === 'scorpion' ? Math.max(0.88, 1 - (fighter.stats.trion - 5) * 0.02) : 1.0;
+
+    const range = (isHeavy ? def.heavyRange : def.range) + trionReachBonus;
+    const arcDeg = isHeavy ? def.heavyArcDeg : def.arcDeg;
+    const baseDmg = isHeavy ? def.heavyDamage : def.damage;
+    const damage = baseDmg * fighter.derived.attackMult * fighter.damageScale;
+
+    fighter.cooldowns[hand] = (isHeavy ? def.heavyCooldown : def.cooldown) * trionCdMult;
+    fighter.comboIndex[hand] = (fighter.comboIndex[hand] + 1) % 3;
+    fighter.model.triggerSwing(hand);
+
+    const origin = fighter.getCenterPosition();
+    let aimDir = fighter.getAimDirection();
+    let flatFwd = new THREE.Vector3(aimDir.x, 0, aimDir.z).normalize();
+
+    // プレイヤー向け近接ソフト追尾（前方付近の敵へ自然に向き直り＆間合いを詰める）
+    if (fighter.isPlayer) {
+      let homedTarget = null;
+      let bestScore = Infinity;
+
+      if (aimAssistEnabled) {
+        const searchRange = range + 2.4;
+        const minConeCos = Math.cos((42 * Math.PI) / 180);
+
+        for (const enemy of allFighters) {
+          if (!enemy.alive || enemy.team === fighter.team) continue;
+          const enemyPos = enemy.getCenterPosition();
+          const diff = new THREE.Vector3().subVectors(enemyPos, origin);
+          const dist = diff.length();
+          if (dist > searchRange || Math.abs(diff.y) > 2.4) continue;
+
+          const flatToEnemy = new THREE.Vector3(diff.x, 0, diff.z);
+          if (flatToEnemy.lengthSq() > 0.001) {
+            flatToEnemy.normalize();
+            const dot = flatFwd.dot(flatToEnemy);
+            if (dot < minConeCos) continue;
+            if (!this.physics.hasLineOfSight(origin, enemyPos)) continue;
+
+            // 正面近く・近い敵を優先
+            const score = dist * (1.25 - dot * 0.5);
+            if (score < bestScore) {
+              bestScore = score;
+              homedTarget = enemy;
+            }
+          }
+        }
+      }
+
+      if (homedTarget) {
+        const toTarget = new THREE.Vector3().subVectors(homedTarget.getCenterPosition(), origin);
+        const horizDist = Math.hypot(toTarget.x, toTarget.z);
+        if (horizDist > 0.05) {
+          // 過度なホーミングを抑えつつ、近距離の当てやすさを適度に補助（58%補間）
+          const targetYaw = Math.atan2(-toTarget.x, -toTarget.z);
+          let yawDiff = targetYaw - fighter.yaw;
+          while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+          while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+          fighter.yaw += yawDiff * 0.58;
+
+          aimDir = fighter.getAimDirection();
+          flatFwd = new THREE.Vector3(-Math.sin(fighter.yaw), 0, -Math.cos(fighter.yaw)).normalize();
+
+          const gap = Math.max(0, horizDist - 1.8);
+          const lunge = Math.min(isHeavy ? 8.5 : 6.5, gap * 2.6 + 1.8);
+          fighter.velocity.x = flatFwd.x * lunge;
+          fighter.velocity.z = flatFwd.z * lunge;
+        }
+      } else {
+        const lunge = isHeavy ? 5.2 : 3.2;
+        fighter.velocity.x += flatFwd.x * lunge;
+        fighter.velocity.z += flatFwd.z * lunge;
+      }
+    }
+
+    this.effects.spawnSlashArc(origin, fighter.yaw, fighter.pitch, range, arcDeg, def.color, isHeavy);
+    if (def.id === 'scorpion') {
+      this.effects.spawnHitSpark(origin.clone().addScaledVector(flatFwd, 1.3), 0x22ff99, 7);
+    }
+    if (fighter.isPlayer && this.events) {
+      this.events.emit('sfx', { type: 'slash', isHeavy, isSenku: false });
+    }
+    if (this.pvpCallbacks) {
+      this.pvpCallbacks.onAction({
+        actorId: fighter.id,
+        kind: 'slash',
+        hand,
+        triggerId: def.id,
+        isHeavy,
+        origin: [origin.x, origin.y, origin.z],
+        yaw: fighter.yaw,
+        pitch: fighter.pitch,
+        range,
+        arcDeg,
+        color: def.color,
+      });
+    }
+
+    // 前方の破壊可能ブロックへの斬撃ダメージ
+    const wallHit = this.physics.raycast(origin, aimDir, range);
+    if (wallHit && wallHit.solid && wallHit.solid.destructibleHp) {
+      const wDmg = damage * 1.4;
+      this.physics.damageSolid(wallHit.solid, wDmg, this.scene, this.effects);
+      this.effects.spawnHitSpark(wallHit.point, def.color, 6);
+      if (this.pvpCallbacks) {
+        const sIdx = this.physics.solids.indexOf(wallHit.solid);
+        if (sIdx >= 0) this.pvpCallbacks.onWallDamage(sIdx, wDmg);
+      }
+    }
+
+    // 範囲内の敵への斬撃判定
+    const minCos = Math.cos(((arcDeg * 0.5) * Math.PI) / 180);
+    for (const enemy of allFighters) {
+      if (!enemy.alive || enemy.team === fighter.team) continue;
+
+      const enemyPos = enemy.getCenterPosition();
+      const diff = new THREE.Vector3().subVectors(enemyPos, origin);
+      const dist = diff.length();
+      if (dist > range + 0.9 || Math.abs(diff.y) > 2.3) continue;
+
+      const flatDiff = new THREE.Vector3(diff.x, 0, diff.z);
+      if (flatDiff.lengthSq() > 0.001) {
+        flatDiff.normalize();
+        if (flatFwd.dot(flatDiff) < minCos) continue;
+      }
+
+      if (!this.physics.hasLineOfSight(origin, enemyPos)) continue;
+
+      if (this.pvpCallbacks) {
+        this.pvpCallbacks.onHit({
+          target: enemy,
+          attacker: fighter,
+          rawDamage: damage,
+          fromPos: origin,
+          extraPierce: 0,
+          shieldDamageBonus: 1.0,
+          hitPos: enemyPos,
+        });
+        this.effects.spawnHitSpark(enemyPos, def.color, isHeavy ? 10 : 6);
+      } else {
+        const res = enemy.applyDamage(damage, fighter, origin, this.effects, this.events);
+        this.effects.spawnHitSpark(enemyPos, res.blocked ? 0x4deeea : def.color, isHeavy ? 10 : 6);
+
+        // ヒット時のわずかなノックバック
+        const kb = flatDiff.lengthSq() > 0.001 ? flatDiff : flatFwd;
+        enemy.velocity.x += kb.x * (isHeavy ? 8.5 : 4.2);
+        enemy.velocity.z += kb.z * (isHeavy ? 8.5 : 4.2);
+
+        if (fighter.isPlayer) {
+          this.events.emit('playerHit', { target: enemy, damage: res.applied, blocked: res.blocked, position: enemyPos });
+        }
+      }
+    }
+  }
+
+  /**
+   * アステロイド・ハウンドの射撃処理（分割連射モード / 一斉発射モード）
+   */
+  _handleShooter(fighter, h, def, dt, aimTargetPoint) {
+    const mode = fighter.getShooterMode(def.id);
+    const isSalvo = mode && mode.id === 'salvo';
+    const reloadMult = fighter.derived.reloadMult;
+
+    if (!isSalvo) {
+      // 分割連射（押している間テンポよく単発・2連射）
+      fighter.charging[h.hand] = false;
+      fighter.chargeTime[h.hand] = 0;
+      fighter.chargeProgress[h.hand] = 0;
+
+      if (h.down && fighter.cooldowns[h.hand] <= 0) {
+        const count = def.id === 'hound' ? 2 : 1;
+        if (this._fireCubes(fighter, h.hand, def, count, aimTargetPoint, false, h.pressed)) {
+          fighter.cooldowns[h.hand] = def.rapidCooldown / reloadMult;
+        }
+      }
+      return;
+    }
+
+    // 一斉発射モード（押し続けでキューブ生成 → 離すと一斉射出）
+    if (fighter.cooldowns[h.hand] > 0) {
+      fighter.charging[h.hand] = false;
+      fighter.chargeTime[h.hand] = 0;
+      fighter.chargeProgress[h.hand] = 0;
+      return;
+    }
+
+    const maxCharge = 0.52 / reloadMult;
+    if (h.pressed) {
+      fighter.charging[h.hand] = true;
+      fighter.chargeTime[h.hand] = 0;
+    }
+
+    if (fighter.charging[h.hand] && h.down) {
+      fighter.chargeTime[h.hand] += dt;
+      fighter.chargeProgress[h.hand] = Math.min(1, fighter.chargeTime[h.hand] / maxCharge);
+    }
+
+    if (fighter.charging[h.hand] && (h.released || !h.down)) {
+      const ratio = Math.max(0.35, fighter.chargeProgress[h.hand]);
+      const rawCount = def.explosive
+        ? Math.max(2, Math.round((2 + Math.floor(fighter.derived.bonusCubes / 2)) * ratio))
+        : Math.max(2, Math.round((def.baseCubes + fighter.derived.bonusCubes) * ratio));
+      fighter.charging[h.hand] = false;
+      fighter.chargeTime[h.hand] = 0;
+      fighter.chargeProgress[h.hand] = 0;
+
+      if (this._fireCubes(fighter, h.hand, def, rawCount, aimTargetPoint, true, true)) {
+        fighter.cooldowns[h.hand] = def.salvoCooldown / reloadMult;
+      }
+    }
+  }
+
+  /**
+   * アイビス：超高威力・高シールド貫通のスナイパー狙撃処理
+   */
+  _handleSniper(fighter, h, def, allFighters, aimTargetPoint) {
+    if (!h.pressed || fighter.cooldowns[h.hand] > 0) return;
+
+    if (!fighter.hasEnergy(def.trionCost)) {
+      if (fighter.isPlayer && this.events) {
+        this.events.emit('banner', { text: `エネルギー不足！（アイビス必要 ${def.trionCost} ENG）` });
+      }
+      return;
+    }
+
+    const reloadMult = fighter.derived.reloadMult;
+    fighter.cooldowns[h.hand] = def.cooldown / reloadMult;
+    fighter.consumeEnergy(def.trionCost);
+    fighter.model.triggerRecoil(h.hand);
+
+    const sideSign = h.hand === 'main' ? 1 : -1;
+    const right = new THREE.Vector3(Math.cos(fighter.yaw), 0, -Math.sin(fighter.yaw));
+    const muzzle = fighter.getEyePosition().addScaledVector(right, sideSign * 0.42);
+
+    const dir = aimTargetPoint
+      ? new THREE.Vector3().subVectors(aimTargetPoint, muzzle).normalize()
+      : fighter.getAimDirection();
+
+    // スコープ未覗き（腰撃ち）は大きくブレるため近距離での取り回しを重くする
+    const scoped = fighter.isScoped();
+    if (!scoped && def.hipfireSpread) {
+      const sp = def.hipfireSpread;
+      dir.x += (Math.random() - 0.5) * sp;
+      dir.y += (Math.random() - 0.5) * sp;
+      dir.z += (Math.random() - 0.5) * sp;
+      dir.normalize();
+    }
+
+    // 地形・破壊可能壁との交差
+    const wallHit = this.physics.raycast(muzzle, dir, def.range);
+    let maxDist = wallHit ? wallHit.distance : def.range;
+    let hitEnemy = null;
+    let hitEnemyDist = maxDist;
+
+    for (const enemy of allFighters) {
+      if (!enemy.alive || enemy.team === fighter.team) continue;
+      const center = enemy.getCenterPosition();
+      const toCenter = new THREE.Vector3().subVectors(center, muzzle);
+      const proj = toCenter.dot(dir);
+      if (proj < 0 || proj > hitEnemyDist) continue;
+      const closest = muzzle.clone().addScaledVector(dir, proj);
+      const dx = closest.x - enemy.position.x;
+      const dz = closest.z - enemy.position.z;
+      const r = enemy.shieldActive ? 0.95 : 0.72;
+      if (dx * dx + dz * dz <= r * r && closest.y >= enemy.position.y - 0.1 && closest.y <= enemy.position.y + 2.0) {
+        hitEnemyDist = proj;
+        hitEnemy = enemy;
+      }
+    }
+
+    let damage = def.damage * fighter.derived.attackMult * fighter.damageScale;
+    // 近距離（10m未満）かつ非スコープ時は取り回し悪化による威力減衰
+    if (hitEnemy && !scoped && def.closeRangePenaltyDist && hitEnemyDist < def.closeRangePenaltyDist) {
+      damage *= def.closeRangeMult || 0.72;
+    }
+    let endPoint = muzzle.clone().addScaledVector(dir, maxDist);
+
+    if (hitEnemy) {
+      endPoint = muzzle.clone().addScaledVector(dir, hitEnemyDist);
+      if (this.pvpCallbacks) {
+        this.pvpCallbacks.onHit({
+          target: hitEnemy,
+          attacker: fighter,
+          rawDamage: damage,
+          fromPos: muzzle,
+          extraPierce: def.shieldPierceBonus || 0.32,
+          shieldDamageBonus: 1.0,
+          hitPos: endPoint,
+        });
+        this.effects.spawnHitSpark(endPoint, def.color, 12);
+      } else {
+        const res = hitEnemy.applyDamage(damage, fighter, muzzle, this.effects, this.events, def.shieldPierceBonus || 0.32);
+        this.effects.spawnHitSpark(endPoint, res.blocked ? 0x4deeea : def.color, 12);
+        if (fighter.isPlayer && this.events) {
+          this.events.emit('playerHit', { target: hitEnemy, damage: res.applied, blocked: res.blocked, position: endPoint });
+        }
+      }
+    } else if (wallHit) {
+      endPoint = wallHit.point;
+      this.effects.spawnHitSpark(endPoint, def.color, 8);
+      if (wallHit.solid && wallHit.solid.destructibleHp) {
+        const wDmg = damage * (def.wallDamageMult || 2.0);
+        this.physics.damageSolid(wallHit.solid, wDmg, this.scene, this.effects);
+        if (this.pvpCallbacks) {
+          const sIdx = this.physics.solids.indexOf(wallHit.solid);
+          if (sIdx >= 0) this.pvpCallbacks.onWallDamage(sIdx, wDmg);
+        }
+      }
+    }
+
+    this.effects.spawnMuzzleFlash(muzzle, def.color, 1.5);
+    this.effects.spawnSniperBeam(muzzle, endPoint, def.color);
+    if (this.pvpCallbacks) {
+      this.pvpCallbacks.onAction({
+        actorId: fighter.id,
+        kind: 'sniper',
+        hand: h.hand,
+        muzzle: [muzzle.x, muzzle.y, muzzle.z],
+        endPoint: [endPoint.x, endPoint.y, endPoint.z],
+        color: def.color,
+      });
+    }
+    if (this.events) {
+      this.events.emit('sfx', { type: 'shoot', triggerId: 'ibis' });
+    }
+  }
+
+  /**
+   * オプショントリガー処理（バッグワーム / グラスホッパー / 旋空弧月）
+   */
+  _handleOption(fighter, h, def, input, allFighters) {
+    if (!h.pressed) return;
+
+    if (def.id === 'bagworm') {
+      if (!fighter.bagwormActive && !fighter.hasEnergy(5)) {
+        if (fighter.isPlayer && this.events) {
+          this.events.emit('banner', { text: 'エネルギー不足でバッグワームを起動できません！' });
+        }
+        return;
+      }
+      fighter.bagwormActive = !fighter.bagwormActive;
+      if (fighter.isPlayer) {
+        this.events.emit('banner', {
+          text: fighter.bagwormActive ? 'バッグワーム：ステルス起動（維持6.5ENG/s）' : 'バッグワーム：一時解除',
+        });
+        this.events.emit('sfx', { type: 'modeToggle' });
+      }
+      return;
+    }
+
+    if (def.id === 'grasshopper') {
+      if (fighter.cooldowns[h.hand] > 0) return;
+      if (fighter.grasshopperCharges <= 0) {
+        if (fighter.isPlayer && this.events) {
+          this.events.emit('banner', { text: 'グラスホッパー：チャージ回復中！' });
+        }
+        return;
+      }
+      if (!fighter.hasEnergy(def.trionCost)) {
+        if (fighter.isPlayer && this.events) {
+          this.events.emit('banner', { text: `エネルギー不足！（グラスホッパー必要 ${def.trionCost} ENG）` });
+        }
+        return;
+      }
+      fighter.grasshopperCharges = Math.max(0, fighter.grasshopperCharges - 1);
+      fighter.cooldowns[h.hand] = def.cooldown / fighter.derived.reloadMult;
+      fighter.consumeEnergy(def.trionCost);
+
+      // 移動入力方向（なければ正面方向）＋大きく上方へ立体跳躍！
+      const fwd = fighter.getForwardVector();
+      const right = new THREE.Vector3(Math.cos(fighter.yaw), 0, -Math.sin(fighter.yaw));
+      const wish = new THREE.Vector3()
+        .addScaledVector(fwd, input.forward || 0)
+        .addScaledVector(right, input.right || 0);
+      if (wish.lengthSq() > 0.01) wish.normalize();
+      else wish.copy(fwd);
+
+      const padPos = fighter.position.clone().add(new THREE.Vector3(0, 0.15, 0));
+      this.effects.spawnGrasshopperPad(padPos);
+      fighter.velocity.x = wish.x * def.boostForward;
+      fighter.velocity.z = wish.z * def.boostForward;
+      fighter.velocity.y = def.boostUp;
+      fighter.grounded = false;
+
+      if (this.pvpCallbacks) {
+        this.pvpCallbacks.onAction({
+          actorId: fighter.id,
+          kind: 'grasshopper',
+          pos: [padPos.x, padPos.y, padPos.z],
+        });
+      }
+
+      if (fighter.isPlayer && this.events) {
+        this.events.emit('sfx', { type: 'grasshopper' });
+      }
+      return;
+    }
+
+    if (def.id === 'thruster') {
+      if (fighter.cooldowns[h.hand] > 0) return;
+      const otherHand = h.hand === 'main' ? 'sub' : 'main';
+      if (fighter.getActiveTriggerId(otherHand) !== 'raygust') {
+        if (fighter.isPlayer && this.events) {
+          this.events.emit('banner', { text: 'スラスターは「レイガスト」同時起動時に発動可能！' });
+        }
+        return;
+      }
+      if (!fighter.hasEnergy(def.trionCost)) {
+        if (fighter.isPlayer && this.events) {
+          this.events.emit('banner', { text: `エネルギー不足！（スラスター必要 ${def.trionCost} ENG）` });
+        }
+        return;
+      }
+
+      // レイガスト連動「スラスター」超高速ジェット噴射発動！！
+      fighter.cooldowns[h.hand] = def.cooldown / fighter.derived.reloadMult;
+      fighter.consumeEnergy(def.trionCost);
+
+      const fwd = fighter.getForwardVector();
+      const right = new THREE.Vector3(Math.cos(fighter.yaw), 0, -Math.sin(fighter.yaw));
+      const wish = new THREE.Vector3()
+        .addScaledVector(fwd, input.forward || 0)
+        .addScaledVector(right, input.right || 0);
+      if (wish.lengthSq() > 0.01) wish.normalize();
+      else wish.copy(fwd);
+
+      const speed = Math.max(def.boostSpeed || 28, fighter.derived.stepSpeed * 1.25);
+      fighter.activateThruster(wish, speed, def.boostDuration || 0.28, this.effects, def.recoveryLock || 0.24);
+
+      if (this.pvpCallbacks) {
+        const cp = fighter.getCenterPosition();
+        this.pvpCallbacks.onAction({
+          actorId: fighter.id,
+          kind: 'thruster',
+          pos: [cp.x, cp.y, cp.z],
+          dir: [wish.x, wish.y, wish.z],
+          duration: def.boostDuration || 0.28,
+        });
+      }
+
+      if (this.events) {
+        this.events.emit('sfx', { type: 'step' });
+        if (fighter.isPlayer) {
+          this.events.emit('banner', { text: 'レイガスト：スラスター噴射！' });
+        }
+      }
+      return;
+    }
+
+    if (def.id === 'senku') {
+      if (fighter.cooldowns[h.hand] > 0) return;
+      const otherHand = h.hand === 'main' ? 'sub' : 'main';
+      if (fighter.getActiveTriggerId(otherHand) !== 'kogetsu') {
+        if (fighter.isPlayer && this.events) {
+          this.events.emit('banner', { text: '旋空は「弧月」同時起動時に発動可能！' });
+        }
+        return;
+      }
+      if (!fighter.hasEnergy(def.trionCost)) {
+        if (fighter.isPlayer && this.events) {
+          this.events.emit('banner', { text: `エネルギー不足！（旋空必要 ${def.trionCost} ENG）` });
+        }
+        return;
+      }
+
+      // 旋空弧月 発動！！（弧月刀身の瞬間伸長＋巨大三日月光波）
+      fighter.cooldowns[h.hand] = def.cooldown / fighter.derived.reloadMult;
+      fighter.cooldowns[otherHand] = Math.max(fighter.cooldowns[otherHand], 0.75);
+      fighter.consumeEnergy(def.trionCost);
+      fighter.model.triggerSwing(otherHand);
+      fighter.model.triggerSenkuExtend();
+
+      const origin = fighter.getCenterPosition();
+      const aimDir = fighter.getAimDirection();
+      const flatFwd = new THREE.Vector3(aimDir.x, 0, aimDir.z).normalize();
+      const damage = def.damage * fighter.derived.attackMult * fighter.damageScale;
+
+      this.effects.spawnSenkuSlash(origin, fighter.yaw, fighter.pitch, def.range, def.arcDeg);
+      if (this.pvpCallbacks) {
+        this.pvpCallbacks.onAction({
+          actorId: fighter.id,
+          kind: 'senku',
+          hand: otherHand,
+          origin: [origin.x, origin.y, origin.z],
+          yaw: fighter.yaw,
+          pitch: fighter.pitch,
+          range: def.range,
+          arcDeg: def.arcDeg,
+        });
+      }
+      if (this.events) {
+        this.events.emit('sfx', { type: 'slash', isHeavy: true, isSenku: true });
+        if (fighter.isPlayer) this.events.emit('banner', { text: '旋空弧月 — SENKU KOGETSU!' });
+      }
+
+      // 軌道上の破壊可能壁を真っ二つに破壊
+      const wallHit = this.physics.raycast(origin, aimDir, def.range);
+      if (wallHit && wallHit.solid && wallHit.solid.destructibleHp) {
+        const wDmg = damage * 2.2;
+        this.physics.damageSolid(wallHit.solid, wDmg, this.scene, this.effects);
+        if (this.pvpCallbacks) {
+          const sIdx = this.physics.solids.indexOf(wallHit.solid);
+          if (sIdx >= 0) this.pvpCallbacks.onWallDamage(sIdx, wDmg);
+        }
+      }
+
+      const minCos = Math.cos(((def.arcDeg * 0.5) * Math.PI) / 180);
+      for (const enemy of allFighters) {
+        if (!enemy.alive || enemy.team === fighter.team) continue;
+        const enemyPos = enemy.getCenterPosition();
+        const diff = new THREE.Vector3().subVectors(enemyPos, origin);
+        const dist = diff.length();
+        if (dist > def.range + 0.8 || Math.abs(diff.y) > 3.2) continue;
+
+        const flatDiff = new THREE.Vector3(diff.x, 0, diff.z);
+        if (flatDiff.lengthSq() > 0.001) {
+          flatDiff.normalize();
+          if (flatFwd.dot(flatDiff) < minCos) continue;
+        }
+        if (!this.physics.hasLineOfSight(origin, enemyPos)) continue;
+
+        if (this.pvpCallbacks) {
+          this.pvpCallbacks.onHit({
+            target: enemy,
+            attacker: fighter,
+            rawDamage: damage,
+            fromPos: origin,
+            extraPierce: 0.22,
+            shieldDamageBonus: 1.0,
+            hitPos: enemyPos,
+          });
+          this.effects.spawnHitSpark(enemyPos, def.color, 14);
+        } else {
+          const res = enemy.applyDamage(damage, fighter, origin, this.effects, this.events, 0.22);
+          this.effects.spawnHitSpark(enemyPos, res.blocked ? 0x4deeea : def.color, 14);
+          const kb = flatDiff.lengthSq() > 0.001 ? flatDiff : flatFwd;
+          enemy.velocity.x += kb.x * 11;
+          enemy.velocity.z += kb.z * 11;
+
+          if (fighter.isPlayer && this.events) {
+            this.events.emit('playerHit', { target: enemy, damage: res.applied, blocked: res.blocked, position: enemyPos });
+          }
+        }
+      }
+    }
+  }
+
+  _fireCubes(fighter, hand, def, count, aimTargetPoint, isSalvo, notifyLowEnergy = false) {
+    // 射撃コストはトリガーエネルギーから消費（HPには影響させない）
+    const cost = isSalvo ? (def.salvoCost ?? def.trionCost) : (def.rapidCost ?? def.trionCost);
+    if (!fighter.hasEnergy(cost)) {
+      if (notifyLowEnergy && fighter.isPlayer && this.events) {
+        this.events.emit('banner', { text: `エネルギー不足！（必要 ${cost} ENG）` });
+      }
+      return false;
+    }
+    fighter.consumeEnergy(cost);
+
+    const sideSign = hand === 'main' ? 1 : -1;
+    const right = new THREE.Vector3(Math.cos(fighter.yaw), 0, -Math.sin(fighter.yaw));
+    const baseOrigin = fighter.getEyePosition().addScaledVector(right, sideSign * 0.55);
+
+    let baseDir;
+    if (aimTargetPoint) {
+      baseDir = new THREE.Vector3().subVectors(aimTargetPoint, baseOrigin).normalize();
+    } else {
+      baseDir = fighter.getAimDirection();
+    }
+
+    const homingTarget =
+      def.homing && fighter.lockedTarget && fighter.lockProgress >= 0.45
+        ? fighter.lockedTarget
+        : null;
+
+    const spread = fighter.derived.spreadRad * (isSalvo ? 1.55 : 0.85);
+    const dmgPerCube =
+      def.damagePerCube *
+      fighter.derived.attackMult *
+      fighter.damageScale *
+      (def.explosive && isSalvo ? 0.62 : isSalvo ? 0.92 : 1.08);
+
+    if (fighter.isPlayer && this.events) {
+      this.events.emit('sfx', { type: 'shoot', triggerId: def.id });
+    }
+    this.effects.spawnMuzzleFlash(baseOrigin, def.color, def.explosive ? 1.35 : 0.95);
+    fighter.model.triggerRecoil(hand);
+
+    const netShots = this.pvpCallbacks ? [] : null;
+
+    for (let i = 0; i < count; i++) {
+      // キューブ生成位置を少し散らして「浮遊キューブ群から放たれる」演出
+      const angle = (i / Math.max(1, count)) * Math.PI * 2;
+      const offsetR = count > 1 ? 0.28 : 0;
+      const spawnPos = baseOrigin.clone();
+      spawnPos.x += Math.cos(angle) * offsetR * right.x;
+      spawnPos.z += Math.cos(angle) * offsetR * right.z;
+      spawnPos.y += Math.sin(angle) * offsetR;
+
+      const dir = baseDir.clone();
+      // ハウンド斉射・メテオラ拡散は少し外側に広げる
+      const spreadScale = (def.homing || def.explosive) && isSalvo ? 0.16 : spread;
+      dir.x += (Math.random() - 0.5) * spreadScale;
+      dir.y += (Math.random() - 0.5) * spreadScale + (def.homing && isSalvo ? 0.08 : 0);
+      dir.z += (Math.random() - 0.5) * spreadScale;
+      dir.normalize();
+
+      if (netShots) {
+        netShots.push({
+          o: [spawnPos.x, spawnPos.y, spawnPos.z],
+          d: [dir.x, dir.y, dir.z],
+        });
+      }
+
+      const proj = new Projectile({
+        owner: fighter,
+        triggerId: def.id,
+        origin: spawnPos,
+        direction: dir,
+        speed: def.projectileSpeed,
+        damage: dmgPerCube,
+        lifetime: def.projectileLifetime,
+        homing: def.homing,
+        target: homingTarget,
+        turnRate: fighter.derived.homingTurnRate,
+        explosive: def.explosive,
+        blastRadius: def.blastRadius,
+        selfDamageMult: def.selfDamageMult || 0,
+        shieldDamageMult: def.shieldDamageMult || 1.0,
+        wallDamageMult: def.wallDamageMult,
+        color: def.color,
+        pvpCallbacks: this.pvpCallbacks,
+      });
+
+      this.projectiles.push(proj);
+      this.scene.add(proj.mesh);
+    }
+
+    if (this.pvpCallbacks && netShots.length > 0) {
+      this.pvpCallbacks.onAction({
+        actorId: fighter.id,
+        kind: 'shoot',
+        hand,
+        triggerId: def.id,
+        baseOrigin: [baseOrigin.x, baseOrigin.y, baseOrigin.z],
+        shots: netShots,
+        speed: def.projectileSpeed,
+        lifetime: def.projectileLifetime,
+        homing: def.homing,
+        targetId: homingTarget ? homingTarget.id : null,
+        turnRate: fighter.derived.homingTurnRate,
+        explosive: def.explosive,
+        blastRadius: def.blastRadius,
+        color: def.color,
+      });
+    }
+    return true;
+  }
+
+  /**
+   * オンラインPvP用：他プレイヤー・リモートAIの攻撃・スキルエフェクトをローカル画面へ再現する
+   */
+  replayRemoteAction(action, fighters) {
+    if (!action || !action.kind) return;
+    if (action.kind === 'wall_damage') {
+      const solid = this.physics.solids[action.solidIndex];
+      if (solid && !solid.destroyed && solid.destructibleHp) {
+        this.physics.damageSolid(solid, Number(action.damage) || 0, this.scene, this.effects);
+      }
+      return;
+    }
+
+    const actor = fighters.find((f) => f.id === action.actorId);
+    if (!actor || !actor.alive) return;
+
+    if (action.kind === 'slash') {
+      actor.model.triggerSwing(action.hand || 'main');
+      const o = action.origin ? new THREE.Vector3(...action.origin) : actor.getCenterPosition();
+      this.effects.spawnSlashArc(o, action.yaw ?? actor.yaw, action.pitch ?? actor.pitch, action.range || 3.3, action.arcDeg || 112, action.color || 0x38d9ff, Boolean(action.isHeavy));
+      if (action.triggerId === 'scorpion') {
+        const fwd = new THREE.Vector3(-Math.sin(action.yaw ?? actor.yaw), 0, -Math.cos(action.yaw ?? actor.yaw));
+        this.effects.spawnHitSpark(o.clone().addScaledVector(fwd, 1.3), 0x22ff99, 6);
+      }
+      return;
+    }
+
+    if (action.kind === 'senku') {
+      actor.model.triggerSwing(action.hand || 'main');
+      actor.model.triggerSenkuExtend();
+      const o = action.origin ? new THREE.Vector3(...action.origin) : actor.getCenterPosition();
+      this.effects.spawnSenkuSlash(o, action.yaw ?? actor.yaw, action.pitch ?? actor.pitch, action.range || 14.5, action.arcDeg || 76);
+      if (this.events) this.events.emit('sfx', { type: 'slash', isHeavy: true, isSenku: true });
+      return;
+    }
+
+    if (action.kind === 'sniper') {
+      actor.model.triggerRecoil(action.hand || 'main');
+      if (action.muzzle && action.endPoint) {
+        const m = new THREE.Vector3(...action.muzzle);
+        const e = new THREE.Vector3(...action.endPoint);
+        this.effects.spawnMuzzleFlash(m, action.color || 0xf43f5e, 1.5);
+        this.effects.spawnSniperBeam(m, e, action.color || 0xf43f5e);
+        this.effects.spawnHitSpark(e, action.color || 0xf43f5e, 8);
+      }
+      if (this.events) this.events.emit('sfx', { type: 'shoot', triggerId: 'ibis' });
+      return;
+    }
+
+    if (action.kind === 'grasshopper') {
+      const p = action.pos ? new THREE.Vector3(...action.pos) : actor.position.clone();
+      this.effects.spawnGrasshopperPad(p);
+      return;
+    }
+
+    if (action.kind === 'thruster') {
+      actor.model.triggerThrusterFlame((action.duration || 0.28) + 0.12);
+      if (action.pos && action.dir) {
+        this.effects.spawnThrusterJet(new THREE.Vector3(...action.pos), new THREE.Vector3(...action.dir));
+      }
+      return;
+    }
+
+    if (action.kind === 'step') {
+      if (action.pos) {
+        this.effects.spawnStepBurst(new THREE.Vector3(...action.pos), actor.team);
+        this.effects.spawnAfterimage(actor.position, actor.yaw, actor.team, false);
+      }
+      return;
+    }
+
+    if (action.kind === 'shoot' && Array.isArray(action.shots)) {
+      actor.model.triggerRecoil(action.hand || 'main');
+      if (action.baseOrigin) {
+        this.effects.spawnMuzzleFlash(
+          new THREE.Vector3(...action.baseOrigin),
+          action.color || 0x38d9ff,
+          action.explosive ? 1.35 : 0.95
+        );
+      }
+      const target = action.targetId ? fighters.find((f) => f.id === action.targetId) : null;
+      for (const s of action.shots) {
+        if (!s.o || !s.d) continue;
+        const proj = new Projectile({
+          owner: actor,
+          triggerId: action.triggerId || 'asteroid',
+          origin: new THREE.Vector3(...s.o),
+          direction: new THREE.Vector3(...s.d),
+          speed: action.speed || 48,
+          damage: 0,
+          lifetime: action.lifetime || 2.2,
+          homing: Boolean(action.homing),
+          target,
+          turnRate: action.turnRate || 3.2,
+          explosive: Boolean(action.explosive),
+          blastRadius: action.blastRadius || 0,
+          color: action.color || 0x38d9ff,
+          isVisualOnly: true,
+        });
+        this.projectiles.push(proj);
+        this.scene.add(proj.mesh);
+      }
+    }
+  }
+
+  updateProjectiles(dt, fighters) {
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const p = this.projectiles[i];
+      p.update(dt, this.physics, fighters, this.scene, this.effects, this.events);
+      if (!p.alive) {
+        this.scene.remove(p.mesh);
+        this.projectiles.splice(i, 1);
+      }
+    }
+  }
+}
