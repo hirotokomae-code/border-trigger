@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>BORDER TRIGGER // 3D Tactical Trigger Arena</title>
   <link rel="stylesheet" href="./css/style.css" />
   <script type="importmap">
@@ -44,7 +44,7 @@
           <button type="button" id="btn-toggle-sound" class="btn-sound">🔊 音声 ON</button>
           <button type="button" id="btn-open-manual" class="btn-manual">? 説明書・操作ガイド</button>
           <span class="badge badge-cyan">3D TPS TACTICAL ARENA</span>
-          <span class="badge badge-dim">BUILD v1.3</span>
+          <span class="badge badge-dim">BUILD v1.4</span>
         </div>
       </header>
 
@@ -273,6 +273,29 @@
     <!-- Kill / Event Feed -->
     <div id="event-feed" class="event-feed"></div>
 
+    <!-- Mobile / Tablet Virtual Touch Controls (Hidden on PC unless enabled) -->
+    <div id="touch-controls-layer" class="touch-controls-layer hidden">
+      <div id="touch-look-pad" class="touch-look-pad" aria-label="視点操作エリア"></div>
+
+      <button type="button" id="touch-btn-pause" class="touch-pause-btn" aria-label="メニュー">⏸ MENU</button>
+
+      <!-- Left Virtual Analog Joystick -->
+      <div id="touch-joy-zone" class="touch-joy-zone">
+        <div id="touch-joy-base" class="touch-joy-base">
+          <div id="touch-joy-knob" class="touch-joy-knob"></div>
+        </div>
+      </div>
+
+      <!-- Right Action Buttons -->
+      <div class="touch-actions-cluster">
+        <button type="button" id="touch-btn-mode" class="touch-btn touch-btn-sm touch-mode">MODE<small>切替</small></button>
+        <button type="button" id="touch-btn-jump" class="touch-btn touch-btn-sm touch-jump">JUMP<small>跳躍</small></button>
+        <button type="button" id="touch-btn-step" class="touch-btn touch-btn-sm touch-step">STEP<small>回避</small></button>
+        <button type="button" id="touch-btn-sub" class="touch-btn touch-btn-lg touch-sub">SUB<small>左手</small></button>
+        <button type="button" id="touch-btn-main" class="touch-btn touch-btn-xl touch-main">MAIN<small>攻撃</small></button>
+      </div>
+    </div>
+
     <!-- Bottom HUD: Trion Gauge & Main/Sub Trigger Palettes -->
     <div class="hud-bottom">
       <!-- Main Palette (Left Click / Left Side) -->
@@ -349,6 +372,10 @@
         <label class="pause-toggle">
           <input type="checkbox" id="aim-assist-toggle" checked />
           <span>エイムアシスト＆近接自動追尾（ON）</span>
+        </label>
+        <label class="pause-toggle">
+          <input type="checkbox" id="touch-ui-toggle" />
+          <span>スマホ・タッチ仮想パッド（OFF）</span>
         </label>
         <div class="pause-setting">
           <label>グラフィック品質（負荷調整）</label>
