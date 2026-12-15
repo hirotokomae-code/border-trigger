@@ -129,6 +129,72 @@ export const RECOMMENDED_BUILDS = [
       sub:  ['thruster', 'shield', 'grasshopper', 'bagworm'],
     },
   },
+  {
+    id: 'viper_trickster',
+    name: '変化弾バイパー',
+    badge: '曲射・死角狙い',
+    color: 'cyan',
+    desc: 'バイパーの左右カーブ＆上空曲射で正面シールドを貫かず裏から撃ち抜くテクニカル射手。エスクードで即席カバーも展開可能。',
+    stats: { trion: 6, attack: 5, mobility: 4, technique: 5 },
+    loadout: {
+      main: ['viper', 'asteroid', 'shield', 'none'],
+      sub:  ['escudo', 'shield', 'grasshopper', 'bagworm'],
+    },
+  },
+  {
+    id: 'tamakoma_wire',
+    name: '玉狛ワイヤー陣',
+    badge: 'スパイダー戦法',
+    color: 'purple',
+    desc: 'スパイダーでワイヤー陣を張り敵の足を止めつつ、自分は+15%加速＆スコーピオン＋グラスホッパーで立体奇襲する玉狛第2スタイル！',
+    stats: { trion: 5, attack: 5, mobility: 6, technique: 4 },
+    loadout: {
+      main: ['scorpion', 'raygust', 'asteroid', 'none'],
+      sub:  ['spider', 'grasshopper', 'shield', 'bagworm'],
+    },
+  },
+  {
+    id: 'phantom_chameleon',
+    name: '完全隠密アサシン',
+    badge: 'カメレオン奇襲',
+    color: 'emerald',
+    desc: 'カメレオンの完全透明化で敵の背後へ忍び寄り、解除直後に弧月・スコーピオンやライトニングで奇襲を仕掛ける暗殺特化ビルド。',
+    stats: { trion: 6, attack: 6, mobility: 5, technique: 3 },
+    loadout: {
+      main: ['kogetsu', 'lightning', 'shield', 'none'],
+      sub:  ['chameleon', 'scorpion', 'grasshopper', 'shield'],
+    },
+  },
+  {
+    id: 'sniper_trinity',
+    name: '三種スナイパー',
+    badge: '遠距離制圧',
+    color: 'red',
+    desc: '速射のライトニング・長距離のイーグレット・必殺のアイビスを使い分け、エスクードで狙撃陣地まで構築する狙撃手特化構成。',
+    stats: { trion: 6, attack: 6, mobility: 3, technique: 5 },
+    loadout: {
+      main: ['egret', 'lightning', 'ibis', 'asteroid'],
+      sub:  ['bagworm', 'escudo', 'grasshopper', 'shield'],
+    },
+  },
+];
+
+export const WEATHER_MODES = [
+  {
+    id: 'clear',
+    name: '通常視界 (CLEAR)',
+    desc: '標準のライティングと視界距離',
+  },
+  {
+    id: 'fog',
+    name: '濃霧 (DENSE FOG)',
+    desc: '深い霧で遠距離視界が大幅に低下・近中距離戦が激化',
+  },
+  {
+    id: 'blackout',
+    name: '停電 (BLACKOUT)',
+    desc: '暗闇の中でトリオン光とバイザーだけが浮かぶ夜間戦',
+  },
 ];
 
 export const GAME_MODES = [
@@ -137,12 +203,32 @@ export const GAME_MODES = [
     name: '1vs1 タイマン戦',
     desc: 'プレイヤー vs CPU（1対1の純粋なトリガー勝負）',
     teamSize: 1,
+    squadCount: 2,
+    isRankWar: false,
   },
   {
     id: '3v3',
     name: '3vs3 チーム戦',
     desc: '味方AI 2機と連携して敵3機の全滅を狙う部隊戦',
     teamSize: 3,
+    squadCount: 2,
+    isRankWar: false,
+  },
+  {
+    id: 'rank3',
+    name: 'B級ランク戦（3部隊）',
+    desc: '三つ巴乱戦！撃破+1pt＆最終生存+2ptのポイント制',
+    teamSize: 1,
+    squadCount: 3,
+    isRankWar: true,
+  },
+  {
+    id: 'rank4',
+    name: 'B級ランク戦（4部隊）',
+    desc: '四つ巴大乱戦！漁夫の利と隠密が鍵のポイント制',
+    teamSize: 1,
+    squadCount: 4,
+    isRankWar: true,
   },
 ];
 
@@ -196,7 +282,20 @@ export const PHYSICS = {
 export const TEAMS = {
   ALLY: 'ally',
   ENEMY: 'enemy',
+  SQUAD_C: 'squad_c',
+  SQUAD_D: 'squad_d',
 };
+
+export const SQUAD_META = {
+  ally:    { code: 'A', label: '自部隊',   hex: '#38d9ff', color: 0x38d9ff, jacket: 0x152742, jacketSub: 0x1e385c, visor: 0x2de8ff, accent: 0x1fd1f0, emblem: 0x26e29c },
+  enemy:   { code: 'B', label: '赤部隊',   hex: '#ff4d6d', color: 0xff4d6d, jacket: 0x291821, jacketSub: 0x3c202e, visor: 0xff3b5c, accent: 0xf03e5c, emblem: 0xffa83e },
+  squad_c: { code: 'C', label: '橙部隊',   hex: '#f59e0b', color: 0xf59e0b, jacket: 0x2c2212, jacketSub: 0x453418, visor: 0xffb84d, accent: 0xf59e0b, emblem: 0xfef08a },
+  squad_d: { code: 'D', label: '紫部隊',   hex: '#c084fc', color: 0xc084fc, jacket: 0x231633, jacketSub: 0x36204f, visor: 0xd8b4fe, accent: 0xc084fc, emblem: 0x67e8f9 },
+};
+
+export function getWeatherDef(id) {
+  return WEATHER_MODES.find((w) => w.id === id) || WEATHER_MODES[0];
+}
 
 /**
  * ステータス値（各1〜10）から実戦パラメータを算出する共通関数。
