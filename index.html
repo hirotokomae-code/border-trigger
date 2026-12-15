@@ -1,0 +1,606 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BORDER TRIGGER // 3D Tactical Trigger Arena</title>
+  <link rel="stylesheet" href="./css/style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- 3D Viewport -->
+  <div id="game-container"></div>
+
+  <!-- =========================================================
+       PRE-SORTIE SETUP SCREEN (Character Make & Trigger Loadout)
+       ========================================================= -->
+  <section id="setup-screen" class="screen-overlay active">
+    <div class="setup-shell">
+      <header class="setup-header">
+        <div class="brand">
+          <div class="brand-tag">BORDER DEFENSE AGENCY // SIMULATION SYSTEM</div>
+          <h1>BORDER <span>TRIGGER</span></h1>
+        </div>
+        <div class="header-meta">
+          <span id="net-status-pill" class="net-status-pill">● CONNECTING...</span>
+          <button type="button" id="btn-toggle-sound" class="btn-sound">🔊 音声 ON</button>
+          <button type="button" id="btn-open-manual" class="btn-manual">? 説明書・操作ガイド</button>
+          <span class="badge badge-cyan">3D TPS TACTICAL ARENA</span>
+          <span class="badge badge-dim">BUILD v1.3</span>
+        </div>
+      </header>
+
+      <div class="setup-grid">
+        <!-- Column 1: Parameter Allocation -->
+        <div class="panel">
+          <div class="panel-header">
+            <h2>01 // ステータス割り振り</h2>
+            <div class="points-counter">
+              残ポイント <strong id="stat-points-left">0</strong> / <span id="stat-points-total">20</span>
+            </div>
+          </div>
+
+          <div class="preset-row">
+            <button type="button" class="btn-chip" data-preset="balanced">バランス</button>
+            <button type="button" class="btn-chip" data-preset="attacker">アタッカー</button>
+            <button type="button" class="btn-chip" data-preset="shooter">シューター</button>
+            <button type="button" class="btn-chip" data-preset="mobility">高機動</button>
+          </div>
+
+          <div id="stat-sliders" class="stat-list"></div>
+
+          <div class="derived-stats" id="derived-stats"></div>
+        </div>
+
+        <!-- Column 2: Trigger Set (Main 4 + Sub 4) -->
+        <div class="panel">
+          <div class="panel-header">
+            <h2>02 // トリガーセット編成</h2>
+            <span class="panel-hint">同時起動: MAIN 1枠 + SUB 1枠</span>
+          </div>
+
+          <div class="build-section">
+            <div class="build-section-head">
+              <span class="build-label">おすすめ編成（トリガー＋ステータス連動）</span>
+            </div>
+            <div id="recommended-builds" class="build-chip-grid"></div>
+          </div>
+
+          <div class="loadout-columns">
+            <div class="loadout-col">
+              <div class="col-title main-color">MAIN（右手 / 1-4キー / 左クリック）</div>
+              <div id="main-slots" class="slot-editor-list"></div>
+            </div>
+            <div class="loadout-col">
+              <div class="col-title sub-color">SUB（左手 / Q,E,Wheel / 右クリック）</div>
+              <div id="sub-slots" class="slot-editor-list"></div>
+            </div>
+          </div>
+
+          <div class="build-section saved-build-box">
+            <div class="build-section-head">
+              <span class="build-label">マイ編成の保存・呼び出し</span>
+              <span id="saved-builds-count" class="panel-hint">0 / 8</span>
+            </div>
+            <div class="save-build-row">
+              <input type="text" id="build-name-input" class="build-name-input" maxlength="16" placeholder="編成名を入力（例：対スナイパー型）" />
+              <button type="button" id="btn-save-build" class="btn-save-build">保存</button>
+            </div>
+            <div id="saved-builds-list" class="saved-builds-list"></div>
+          </div>
+
+          <div class="trigger-info-box" id="trigger-info-box">
+            <div class="info-title">トリガー詳細</div>
+            <p class="info-desc">スロットにカーソルを合わせるか変更すると、性能・消費トリオン・特性が表示されます。</p>
+          </div>
+        </div>
+
+        <!-- Column 3: Sortie Settings & Online PvP -->
+        <div class="panel">
+          <div class="panel-header">
+            <h2>03 // 出撃設定</h2>
+            <div id="play-mode-tabs" class="play-mode-tabs">
+              <button type="button" class="play-tab-btn active" data-tab="cpu">CPU戦</button>
+              <button type="button" class="play-tab-btn pvp-tab" data-tab="pvp">ONLINE PvP</button>
+            </div>
+          </div>
+
+          <!-- Offline CPU Mode Panel -->
+          <div id="cpu-settings-panel">
+            <div class="option-group">
+              <label class="option-label">ゲームモード（ソロ / AI戦）</label>
+              <div id="mode-selector" class="card-selector"></div>
+            </div>
+
+            <div class="option-group">
+              <label class="option-label">バトルステージ</label>
+              <div id="map-selector" class="card-selector"></div>
+            </div>
+
+            <div class="option-group">
+              <label class="option-label">AI難易度</label>
+              <div id="difficulty-selector" class="card-selector card-selector-3"></div>
+            </div>
+          </div>
+
+          <!-- Online PvP Mode Panel -->
+          <div id="pvp-settings-panel" class="pvp-panel hidden">
+            <div class="option-group">
+              <label class="option-label" for="pvp-callsign-input">プレイヤー名（コールサイン）</label>
+              <input type="text" id="pvp-callsign-input" class="pvp-input" maxlength="16" placeholder="BORDER-AGENT" />
+            </div>
+
+            <div class="option-group">
+              <label class="option-label">PvP 対戦人数（2v2/3v3は不足枠AI自動補充可）</label>
+              <div id="pvp-format-selector" class="pvp-format-grid">
+                <button type="button" class="pvp-fmt-btn selected" data-format="1v1">
+                  <strong>1vs1</strong>
+                  <span>タイマン戦</span>
+                </button>
+                <button type="button" class="pvp-fmt-btn" data-format="2v2">
+                  <strong>2vs2</strong>
+                  <span>最大4人+AI</span>
+                </button>
+                <button type="button" class="pvp-fmt-btn" data-format="3v3">
+                  <strong>3vs3</strong>
+                  <span>最大6人+AI</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="pvp-action-box">
+              <button type="button" id="btn-pvp-quick" class="btn-primary pvp-quick-btn">
+                ⚡ クイックマッチ（ランダム対戦）
+              </button>
+              <div class="pvp-divider"><span>または 合言葉（ルームID）対戦</span></div>
+              <button type="button" id="btn-pvp-create" class="btn-secondary pvp-create-btn">
+                🏠 部屋を作る（Create Room）
+              </button>
+              <div class="pvp-join-row">
+                <input type="text" id="pvp-join-room-input" class="pvp-input pvp-code-input" maxlength="4" placeholder="4桁ID" />
+                <button type="button" id="btn-pvp-join" class="btn-secondary pvp-join-btn">合言葉で参加</button>
+              </div>
+              <div id="pvp-inline-error" class="pvp-inline-error hidden"></div>
+            </div>
+          </div>
+
+          <div class="controls-card">
+            <div class="controls-title">操作ガイド（PC）</div>
+            <ul class="controls-list">
+              <li><kbd>W A S D</kbd> 移動 / <kbd>Space</kbd> ジャンプ / <kbd>Shift</kbd> 高速ステップ</li>
+              <li><kbd>マウス</kbd> 視点操作 / <kbd>左クリック</kbd> MAIN使用 / <kbd>右クリック</kbd> SUB使用</li>
+              <li><kbd>1 - 4</kbd> MAIN切替 / <kbd>Q / E</kbd>・<kbd>ホイール</kbd>・<kbd>Z X C V</kbd> SUB切替</li>
+              <li><kbd>F</kbd>・<kbd>中クリック</kbd> モード切替（集中シールド / 連射・一斉射撃）</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <!-- Fixed Bottom Sortie Bar -->
+      <footer class="setup-footer">
+        <div class="setup-footer-info">
+          <div class="footer-info-label">SORTIE READY</div>
+          <div id="setup-footer-summary" class="footer-info-summary">1vs1 タイマン戦  //  ボーダー訓練室  //  AI: NORMAL（標準）</div>
+        </div>
+        <button type="button" id="btn-sortie" class="btn-primary btn-sortie">
+          <span>TRIGGER ON</span>
+          <small>戦闘開始（クリックで視点ロック）</small>
+        </button>
+      </footer>
+    </div>
+  </section>
+
+  <!-- =========================================================
+       IN-GAME TACTICAL HUD
+       ========================================================= -->
+  <div id="battle-hud" class="hud-layer hidden">
+    <div id="damage-flash" class="damage-flash"></div>
+    <div id="pinch-noise" class="pinch-noise hidden"></div>
+    <div id="damage-popup-layer" class="damage-popup-layer"></div>
+    <div id="combo-widget" class="combo-widget hidden">
+      <div id="combo-count" class="combo-count">2 HIT COMBO</div>
+      <div id="combo-dmg" class="combo-dmg">TOTAL 42 DMG</div>
+    </div>
+    <div id="sniper-scope-overlay" class="sniper-scope hidden">
+      <div class="scope-ring"></div>
+      <div class="scope-cross-h"></div>
+      <div class="scope-cross-v"></div>
+      <div class="scope-tag">IBIS OPTICAL SCOPE // 2.4x</div>
+    </div>
+    <!-- Top Bar: Match Status & Teams -->
+    <div class="hud-top">
+      <div class="team-roster team-ally" id="hud-team-ally"></div>
+
+      <div class="match-center">
+        <div class="match-mode-label" id="hud-mode-label">1 vs 1 DUEL</div>
+        <div class="match-timer" id="hud-timer">00:00</div>
+        <div class="match-map-label" id="hud-map-label">CYBER ARENA</div>
+        <div class="hud-ping-pill hidden" id="hud-ping-pill">ONLINE --ms</div>
+      </div>
+
+      <div class="team-roster team-enemy" id="hud-team-enemy"></div>
+    </div>
+
+    <!-- Top-Right Radar -->
+    <div class="hud-radar-wrap">
+      <div class="radar-header">
+        <span>RADAR</span>
+        <span id="hud-stealth-badge" class="stealth-badge hidden">STEALTH</span>
+      </div>
+      <canvas id="radar-canvas" width="184" height="184"></canvas>
+      <div class="radar-footer">RANGE 65M // LOS ACTIVE</div>
+    </div>
+
+    <!-- Center Reticle & Lock-on / Warnings -->
+    <div class="reticle-wrap">
+      <div id="crosshair" class="crosshair">
+        <span class="ch-ring"></span>
+        <span class="ch-line ch-top"></span>
+        <span class="ch-line ch-bottom"></span>
+        <span class="ch-line ch-left"></span>
+        <span class="ch-line ch-right"></span>
+        <span class="ch-dot"></span>
+      </div>
+      <div id="hit-marker" class="hit-marker"></div>
+      <div id="lockon-reticle" class="lockon-reticle hidden">
+        <div class="lockon-diamond"></div>
+        <div class="lockon-label" id="lockon-label">LOCK</div>
+      </div>
+      <div id="charge-bar-wrap" class="charge-bar-wrap hidden">
+        <div id="charge-bar-fill" class="charge-bar-fill"></div>
+      </div>
+      <div id="combat-status-banner" class="combat-banner hidden"></div>
+    </div>
+
+    <!-- Kill / Event Feed -->
+    <div id="event-feed" class="event-feed"></div>
+
+    <!-- Bottom HUD: Trion Gauge & Main/Sub Trigger Palettes -->
+    <div class="hud-bottom">
+      <!-- Main Palette (Left Click / Left Side) -->
+      <div class="palette-box palette-main">
+        <div class="palette-header">
+          <span class="main-color">MAIN [左クリック]</span>
+          <span class="palette-keys">1 · 2 · 3 · 4</span>
+        </div>
+        <div id="hud-main-palette" class="palette-slots"></div>
+        <div id="hud-main-mode" class="palette-mode"></div>
+      </div>
+
+      <!-- Center: Trion Body & Step Gauge -->
+      <div class="vitals-box">
+        <div class="vitals-status-row">
+          <span id="hud-trion-leak" class="leak-warning hidden">⚠ TRION LEAK - MOBILITY DOWN</span>
+          <span id="hud-full-attack" class="full-attack-badge hidden">FULL ATTACK</span>
+        </div>
+
+        <div class="trion-bar-header">
+          <span>TRION BODY</span>
+          <span id="hud-trion-text">230 / 230</span>
+        </div>
+        <div class="trion-bar-track">
+          <div id="hud-trion-fill" class="trion-bar-fill"></div>
+          <div id="hud-trion-lag" class="trion-bar-lag"></div>
+        </div>
+
+        <div class="sub-bars">
+          <div class="mini-bar-item">
+            <span>STEP</span>
+            <div class="mini-bar-track"><div id="hud-step-fill" class="mini-bar-fill step-fill"></div></div>
+          </div>
+          <div class="mini-bar-item">
+            <span>SHIELD</span>
+            <div class="mini-bar-track"><div id="hud-shield-fill" class="mini-bar-fill shield-fill"></div></div>
+          </div>
+          <div class="mini-bar-item">
+            <span>ENG</span>
+            <div class="mini-bar-track"><div id="hud-energy-fill" class="mini-bar-fill energy-fill"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Sub Palette (Right Click / Right Side) -->
+      <div class="palette-box palette-sub">
+        <div class="palette-header">
+          <span class="sub-color">SUB [右クリック]</span>
+          <span class="palette-keys">Q/E · WHEEL · Z-V</span>
+        </div>
+        <div id="hud-sub-palette" class="palette-slots"></div>
+        <div id="hud-sub-mode" class="palette-mode"></div>
+      </div>
+    </div>
+
+    <!-- Pointer Lock / Pause Overlay -->
+    <div id="pause-overlay" class="pause-overlay hidden">
+      <div class="pause-card">
+        <div class="brand-tag">SIMULATION PAUSED</div>
+        <h2 id="pause-title">クリックして戦闘に戻る</h2>
+        <p class="pause-desc">ESCキーで一時停止 / マウスカーソル解放</p>
+        <div class="pause-setting">
+          <label for="mouse-sens-slider">マウス感度: <strong id="mouse-sens-val">1.0x</strong></label>
+          <input type="range" id="mouse-sens-slider" min="0.4" max="2.2" step="0.1" value="1.0" />
+        </div>
+        <div class="pause-setting">
+          <label for="sound-vol-slider">音量（SE / BGM）: <strong id="sound-vol-val">70%</strong></label>
+          <input type="range" id="sound-vol-slider" min="0" max="100" step="5" value="70" />
+        </div>
+        <label class="pause-toggle">
+          <input type="checkbox" id="bgm-toggle" checked />
+          <span>戦闘BGM（ON）</span>
+        </label>
+        <label class="pause-toggle">
+          <input type="checkbox" id="aim-assist-toggle" checked />
+          <span>エイムアシスト＆近接自動追尾（ON）</span>
+        </label>
+        <div class="pause-setting">
+          <label>グラフィック品質（負荷調整）</label>
+          <div class="quality-group" id="gfx-quality-group">
+            <button type="button" class="quality-btn" data-quality="low">低（軽量）</button>
+            <button type="button" class="quality-btn active" data-quality="medium">中（推奨）</button>
+            <button type="button" class="quality-btn" data-quality="high">高（高品質）</button>
+          </div>
+        </div>
+        <div class="pause-actions">
+          <button type="button" id="btn-resume" class="btn-primary">戦闘を再開</button>
+          <button type="button" id="btn-pause-manual" class="btn-secondary">説明書を見る</button>
+          <button type="button" id="btn-back-setup" class="btn-secondary">編成画面へ戻る</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       ONLINE PVP ROOM LOBBY MODAL
+       ========================================================= -->
+  <section id="pvp-lobby-modal" class="screen-overlay hidden" aria-modal="true" role="dialog">
+    <div class="lobby-card">
+      <header class="lobby-header">
+        <div>
+          <div class="brand-tag">BORDER ONLINE // TACTICAL ROOM LOBBY</div>
+          <div class="lobby-code-row">
+            <span class="lobby-code-label">ルームID</span>
+            <strong id="lobby-room-code" class="lobby-room-code">----</strong>
+            <button type="button" id="btn-copy-room-code" class="btn-chip">コピー</button>
+            <span id="lobby-format-badge" class="badge badge-cyan">1V1</span>
+          </div>
+        </div>
+        <div class="lobby-map-wrap">
+          <label for="lobby-map-select">ステージ</label>
+          <select id="lobby-map-select" class="slot-select"></select>
+        </div>
+      </header>
+
+      <div class="lobby-teams-grid">
+        <div class="lobby-team-col team-a-col">
+          <div class="lobby-team-head">
+            <span class="main-color">TEAM A（先攻側）</span>
+            <button type="button" id="btn-join-team-a" class="btn-chip">TEAM A へ</button>
+          </div>
+          <div id="lobby-team-a" class="lobby-member-list"></div>
+        </div>
+
+        <div class="lobby-team-col team-b-col">
+          <div class="lobby-team-head">
+            <span class="enemy-color">TEAM B（対抗側）</span>
+            <button type="button" id="btn-join-team-b" class="btn-chip">TEAM B へ</button>
+          </div>
+          <div id="lobby-team-b" class="lobby-member-list"></div>
+        </div>
+      </div>
+
+      <div id="lobby-notice" class="lobby-notice">ルームIDを友達に共有して参加を待ってください</div>
+
+      <footer class="lobby-actions">
+        <button type="button" id="btn-lobby-leave" class="btn-secondary">ルーム退出</button>
+        <button type="button" id="btn-lobby-ready" class="btn-secondary hidden">準備完了 (READY)</button>
+        <button type="button" id="btn-lobby-start" class="btn-primary">出撃開始 (START MATCH)</button>
+      </footer>
+    </div>
+  </section>
+
+  <!-- =========================================================
+       ONLINE PVP QUICK MATCH QUEUE MODAL
+       ========================================================= -->
+  <section id="pvp-quick-modal" class="screen-overlay hidden" aria-modal="true" role="dialog">
+    <div class="quick-card">
+      <div class="brand-tag">ONLINE MATCHMAKING</div>
+      <h2 id="quick-format-label">1V1 クイックマッチ</h2>
+      <div class="quick-spinner"></div>
+      <p id="quick-status-text" class="quick-status">対戦相手を検索中...</p>
+      <div id="quick-wait-timer" class="quick-timer">待機時間: 0秒</div>
+      <div class="quick-actions">
+        <button type="button" id="btn-quick-force-ai" class="btn-primary hidden">AI補充で今すぐ開始</button>
+        <button type="button" id="btn-quick-cancel" class="btn-secondary">マッチングをキャンセル</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- =========================================================
+       RESULT SCREEN
+       ========================================================= -->
+  <section id="result-screen" class="screen-overlay hidden">
+    <div class="result-card">
+      <div class="result-banner" id="result-banner">VICTORY</div>
+      <div class="result-subtitle" id="result-subtitle">相手部隊の全機ベイルアウトを確認</div>
+
+      <div class="result-stats-grid" id="result-stats-grid"></div>
+      <div class="result-roster" id="result-roster"></div>
+
+      <div class="result-actions">
+        <button type="button" id="btn-rematch" class="btn-primary">同じ設定で再戦</button>
+        <button type="button" id="btn-return-setup" class="btn-secondary">ステータス・トリガー再編成</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- =========================================================
+       TACTICAL MANUAL MODAL (説明書)
+       ========================================================= -->
+  <section id="manual-modal" class="screen-overlay hidden" aria-modal="true" role="dialog">
+    <div class="manual-shell">
+      <header class="manual-header">
+        <div>
+          <div class="brand-tag">BORDER DEFENSE AGENCY // FIELD MANUAL</div>
+          <h2>BORDER TRIGGER 説明書</h2>
+        </div>
+        <button type="button" id="btn-close-manual" class="btn-close-manual" aria-label="閉じる">✕ 閉じる</button>
+      </header>
+
+      <nav class="manual-tabs" id="manual-tabs">
+        <button type="button" class="manual-tab active" data-tab="controls">01. 操作方法</button>
+        <button type="button" class="manual-tab" data-tab="triggers">02. 全12種トリガー解説</button>
+        <button type="button" class="manual-tab" data-tab="rules">03. ルール・ステータス</button>
+        <button type="button" class="manual-tab" data-tab="tips">04. 攻略のコツ</button>
+      </nav>
+
+      <div class="manual-body">
+        <!-- Tab 1: Controls -->
+        <div class="manual-pane active" data-pane="controls">
+          <div class="manual-grid-2">
+            <div class="manual-card">
+              <h3>移動・カメラ操作</h3>
+              <ul class="manual-list">
+                <li><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd>：前後左右へ移動</li>
+                <li><kbd>Space</kbd>：ジャンプ（段差・屋上への移動に活用）</li>
+                <li><kbd>Shift</kbd>：高速ステップ（入力方向へ素早く回避ダッシュ）</li>
+                <li><kbd>マウス移動</kbd>：カメラ視点・照準操作（画面クリックで視点ロック）</li>
+                <li><kbd>ESC</kbd> / <kbd>P</kbd>：一時停止・マウス感度調整・編成へ戻る</li>
+              </ul>
+            </div>
+            <div class="manual-card">
+              <h3>トリガー使用・切替操作</h3>
+              <ul class="manual-list">
+                <li><kbd>左クリック</kbd>：<strong>MAIN（右手）</strong>のトリガーを使用</li>
+                <li><kbd>右クリック</kbd>：<strong>SUB（左手）</strong>のトリガーを使用</li>
+                <li><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd>：MAINスロットを直接切替</li>
+                <li><kbd>Q</kbd> / <kbd>E</kbd>・<kbd>ホイール</kbd>：SUBスロットを順送り切替</li>
+                <li><kbd>Z</kbd> <kbd>X</kbd> <kbd>C</kbd> <kbd>V</kbd>：SUBスロットを直接切替</li>
+                <li><kbd>F</kbd> / <kbd>中クリック</kbd>：モード切替（集中シールド ⇔ 広範囲 / 連射 ⇔ 一斉発射）</li>
+              </ul>
+            </div>
+          </div>
+          <div class="manual-note">
+            <strong>ポイント：</strong>近接武器（弧月・スコーピオン）は「短押し」で素早い連続斬撃、「長押しして離す」と高威力チャージ斬撃になります。シールドはボタンを<strong>押し続けている間</strong>正面に展開されます。
+          </div>
+        </div>
+
+        <!-- Tab 2: Triggers -->
+        <div class="manual-pane" data-pane="triggers">
+          <div class="manual-trigger-grid">
+            <div class="manual-card">
+              <h3>弧月 <span class="tag-cyan">ATTACKER / 近接</span></h3>
+              <p>高威力・長リーチの標準刀型ブレード。短押しで連撃、長押し解放で旋空風の広範囲高威力斬撃を放ちます。破壊可能な壁も素早く割れます。</p>
+            </div>
+            <div class="manual-card">
+              <h3>スコーピオン <span class="tag-emerald">ATTACKER / 軽量近接</span></h3>
+              <p>攻撃速度が非常に速い軽量ブレード。起動しているだけで<strong>移動速度+12%</strong>。トリオン量が高いほどリーチと連撃速度が微増します。</p>
+            </div>
+            <div class="manual-card">
+              <h3>アステロイド <span class="tag-cyan">SHOOTER / 通常弾</span></h3>
+              <p>光のキューブ弾を放つ基本射撃。<kbd>F</kbd>キーで<strong>分割連射（押しっぱなし連射）</strong>と<strong>一斉発射（長押し生成→離して斉射）</strong>を切替可能です。</p>
+            </div>
+            <div class="manual-card">
+              <h3>ハウンド <span class="tag-amber">SHOOTER / 追尾弾</span></h3>
+              <p>照準付近の敵を自動ロックオンし、軌道を変えて追尾するキューブ弾。敵が動いても当てやすく、技術ステータスが高いほど誘導精度が上がります。</p>
+            </div>
+            <div class="manual-card">
+              <h3>シールド <span class="tag-cyan">DEFENSE / 防御</span></h3>
+              <p>メイン・サブ両方に装備可能。押し続けで正面攻撃を防御。<kbd>F</kbd>キーで広角を守る<strong>広範囲</strong>と、ほぼ完全にダメージを防ぐ高耐久の<strong>集中シールド</strong>を切替できます。</p>
+            </div>
+            <div class="manual-card">
+              <h3>バッグワーム <span class="tag-purple">OPTION / ステルス</span></h3>
+              <p>スロットで選択している間自動で稼働し、<strong>敵のレーダーとAI索敵から自分の位置を消去</strong>します（目視は可能）。起動中は毎秒わずかにトリオンを消費します。</p>
+            </div>
+            <div class="manual-card">
+              <h3>グラスホッパー <span class="tag-emerald">OPTION / 立体機動</span></h3>
+              <p>光の足場を生成して、地上・空中問わず入力方向＋上方へ高速跳躍します。屋上への急襲や攻撃回避に抜群の機動力を発揮します。</p>
+            </div>
+            <div class="manual-card">
+              <h3>メテオラ <span class="tag-amber">SHOOTER / 炸裂弾</span></h3>
+              <p>着弾点で爆発し周囲に範囲ダメージを与える炸裂キューブ弾。破壊可能な遮蔽物を一撃で吹き飛ばせます。<kbd>F</kbd>で単発高威力⇔拡散爆撃を切替可能。</p>
+            </div>
+            <div class="manual-card">
+              <h3>旋空 <span class="tag-cyan">OPTION / 弧月専用</span></h3>
+              <p>反対の手に<strong>弧月</strong>を同時起動しているときだけ発動可能。刀身を瞬間的に15m超へ伸長させ、遠距離の敵と遮蔽物をまとめて一閃します！</p>
+            </div>
+            <div class="manual-card">
+              <h3>アイビス <span class="tag-red">SNIPER / 重狙撃</span></h3>
+              <p>最高威力の狙撃ビームで敵とシールドを大きく貫通。<kbd>F</kbd>キー/中クリックで<strong>2.4倍光学スコープ</strong>を展開し、遠距離から精密狙撃できます。</p>
+            </div>
+            <div class="manual-card">
+              <h3>レイガスト <span class="tag-cyan">HYBRID / 変形攻防</span></h3>
+              <p><kbd>F</kbd>キーで<strong>ブレード</strong>⇔<strong>高耐久シールド</strong>を瞬時に変形切替できる攻防一体トリガー。反対の手に「スラスター」を同時起動すると超高速ジェット突進が可能になります。</p>
+            </div>
+            <div class="manual-card">
+              <h3>スラスター <span class="tag-cyan">OPTION / レイガスト専用</span></h3>
+              <p>旋空と同じ専用オプション枠！反対の手に<strong>レイガスト</strong>を同時起動中のみ発動可能。青白いジェット噴射炎と残像を引きながら超高速突進・高速バックステップを行います。</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 3: Rules & Stats -->
+        <div class="manual-pane" data-pane="rules">
+          <div class="manual-grid-2">
+            <div class="manual-card">
+              <h3>同時起動ルール &amp; フルアタック</h3>
+              <ul class="manual-list">
+                <li><strong>同時起動は最大2枠：</strong>MAINから1つ、SUBから1つだけ同時に起動できます。</li>
+                <li><strong>フルアタック：</strong>MAINとSUBの両方に攻撃トリガーをセットすると左・右クリックで同時攻撃が可能！ただし防御（シールド）枠を使えないためハイリスク・ハイリターンです。</li>
+                <li><strong>切替硬直：</strong>スロット切替直後は一瞬だけ硬直が発生します（技術ステータスで短縮）。</li>
+              </ul>
+            </div>
+            <div class="manual-card">
+              <h3>トリオン体・ベイルアウト・レーダー</h3>
+              <ul class="manual-list">
+                <li><strong>トリオン漏出：</strong>残りHPが30%以下になると移動速度が低下し、体からトリオン粒子が漏出します。</li>
+                <li><strong>ベイルアウト：</strong>トリオン残量が0になると光の柱となって緊急脱出。相手チームの全機をベイルアウトさせると勝利です。</li>
+                <li><strong>レーダー索敵：</strong>距離65m以内で視線が通る敵のみ映ります。壁裏やバッグワーム起動中の敵は映りません。</li>
+              </ul>
+            </div>
+          </div>
+          <div class="manual-card">
+            <h3>ステータス割り振り（合計20pt）</h3>
+            <div class="manual-stats-row">
+              <div><strong>トリオン量</strong>：最大HP・シールド耐久・シューター弾数/リロード速度</div>
+              <div><strong>攻撃力</strong>：斬撃＆弾丸ダメージ・シールド貫通力</div>
+              <div><strong>機動力</strong>：移動速度・ジャンプ力・高速ステップのクールダウン短縮</div>
+              <div><strong>技術・操作精度</strong>：トリガー切替硬直短縮・集弾性・ハウンド誘導精度</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 4: Tips -->
+        <div class="manual-pane" data-pane="tips">
+          <div class="manual-grid-2">
+            <div class="manual-card">
+              <h3>まずはコレ！初心者おすすめ構成</h3>
+              <ul class="manual-list">
+                <li><strong>AI難易度を「EASY（初級）」に：</strong>まずは操作と距離感に慣れるのが一番です。</li>
+                <li><strong>右手にアステロイド / ハウンド、左手にシールド：</strong>左クリックで攻撃しつつ、敵が撃ってきたら右クリック押しっぱなしでシールドを張るだけで生存率が劇的に上がります。</li>
+                <li><strong>ハウンドを活用：</strong>エイムが難しいときはハウンドで黄色いロックオン菱形が出るのを待ってから撃つと高確率で命中します。</li>
+              </ul>
+            </div>
+            <div class="manual-card">
+              <h3>実戦テクニック</h3>
+              <ul class="manual-list">
+                <li><strong><kbd>Shift</kbd>ステップで回避：</strong>敵の斉射や近接の踏み込みに合わせて横ステップすると大きく被弾を減らせます。</li>
+                <li><strong>市街地の立体機動＆壁破壊：</strong>オレンジ枠の塀やバリケードは攻撃で破壊できます。階段から屋上を取ると射線が通り有利になります。</li>
+                <li><strong>マウス感度を調整：</strong>視点が速すぎる/遅すぎるときは戦闘中に<kbd>ESC</kbd>を押して感度スライダーを好みに調整できます。</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
