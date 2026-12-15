@@ -67,15 +67,27 @@ function bootstrap() {
     resultUI.show(resultData);
   });
 
-  const setupUI = new SetupUI((config) => {
-    lastMatchWasPvP = false;
-    lastMatchConfig = cloneMatchConfig(config);
-    setupUI.hide();
-    resultUI.hide();
-    engine.startMatch(cloneMatchConfig(lastMatchConfig));
-  });
+  let lobbyUI = null;
 
-  const lobbyUI = new LobbyUI(net, events, () => setupUI.getConfig());
+  const setupUI = new SetupUI(
+    (config) => {
+      lastMatchWasPvP = false;
+      lastMatchConfig = cloneMatchConfig(config);
+      setupUI.hide();
+      resultUI.hide();
+      engine.startMatch(cloneMatchConfig(lastMatchConfig));
+    },
+    (changedConfig) => {
+      if (lobbyUI) lobbyUI.syncProfileIfInLobby(changedConfig);
+    }
+  );
+
+  lobbyUI = new LobbyUI(
+    net,
+    events,
+    () => setupUI.getConfig(),
+    (build) => setupUI.applyBuildPreset(build)
+  );
 
   // オンラインPvP試合開始イベントで即座に出撃
   events.on('net:matchStart', (matchPayload) => {
