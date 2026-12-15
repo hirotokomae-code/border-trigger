@@ -195,8 +195,8 @@ export class NetworkManager {
   }
 
   // ---- Room & Matchmaking API ----
-  createRoom({ name, format, mapId, stats, loadout }) {
-    return this.send({ type: 'create_room', name, format, mapId, stats, loadout });
+  createRoom({ name, format, mapId, weatherId, stats, loadout }) {
+    return this.send({ type: 'create_room', name, format, mapId, weatherId, stats, loadout });
   }
 
   joinRoom({ roomId, name, stats, loadout }) {
@@ -209,8 +209,8 @@ export class NetworkManager {
     return this.send({ type: 'leave_room' });
   }
 
-  startQuickMatch({ name, format, mapId, stats, loadout }) {
-    return this.send({ type: 'quick_match', name, format, mapId, stats, loadout });
+  startQuickMatch({ name, format, mapId, weatherId, stats, loadout }) {
+    return this.send({ type: 'quick_match', name, format, mapId, weatherId, stats, loadout });
   }
 
   forceQuickStart() {
@@ -232,6 +232,10 @@ export class NetworkManager {
 
   setMap(mapId) {
     return this.send({ type: 'set_map', mapId });
+  }
+
+  setWeather(weatherId) {
+    return this.send({ type: 'set_weather', weatherId });
   }
 
   setReady(ready) {
