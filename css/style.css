@@ -3114,3 +3114,244 @@ body.touch-mode .palette-header .palette-keys {
   font-size: 11px;
   color: var(--text-dim);
 }
+
+
+/* =========================================================
+   VISUAL TRIGGER PICKER MODAL & SLOT BUTTONS + MANUAL HEADINGS
+   ========================================================= */
+.slot-pick-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 9px;
+  background: rgba(8, 22, 42, 0.92);
+  border: 1px solid rgba(56, 217, 255, 0.3);
+  border-left: 3px solid var(--trig-accent, var(--cyan));
+  border-radius: 4px;
+  color: var(--text-main);
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.12s ease;
+}
+
+.slot-pick-btn:hover {
+  border-color: var(--trig-accent, var(--cyan));
+  background: rgba(16, 38, 68, 0.95);
+  box-shadow: 0 0 12px rgba(56, 217, 255, 0.22);
+}
+
+.slot-pick-btn.is-empty {
+  border-left-color: rgba(148, 163, 184, 0.4);
+  color: var(--text-dim);
+}
+
+.spb-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--trig-accent, var(--cyan));
+  box-shadow: 0 0 6px var(--trig-accent, var(--cyan));
+  flex-shrink: 0;
+}
+
+.slot-pick-btn.is-empty .spb-dot {
+  background: #475569;
+  box-shadow: none;
+}
+
+.spb-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 1;
+}
+
+.spb-role {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(56, 217, 255, 0.12);
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+
+.spb-caret {
+  font-size: 11px;
+  color: var(--cyan);
+  opacity: 0.8;
+  flex-shrink: 0;
+}
+
+.picker-shell {
+  width: min(880px, 95vw);
+  max-height: 88vh;
+  background: rgba(6, 15, 29, 0.97);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 0 42px rgba(56, 217, 255, 0.28);
+  border-radius: 7px;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.picker-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid rgba(56, 217, 255, 0.22);
+  padding-bottom: 10px;
+}
+
+.picker-header h2 {
+  margin: 4px 0 0;
+  font-size: 17px;
+  color: var(--text-main);
+}
+
+.picker-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.picker-clear-btn {
+  padding: 7px 12px;
+  font-size: 12px;
+}
+
+.picker-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.picker-tab-btn {
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  background: rgba(10, 24, 44, 0.88);
+  border: 1px solid rgba(56, 217, 255, 0.28);
+  color: var(--text-dim);
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.picker-tab-btn:hover {
+  border-color: var(--cyan);
+  color: var(--text-main);
+}
+
+.picker-tab-btn.active {
+  background: rgba(56, 217, 255, 0.2);
+  border-color: var(--cyan);
+  color: #fff;
+  box-shadow: 0 0 10px rgba(56, 217, 255, 0.25);
+}
+
+.picker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.picker-trigger-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 12px;
+  background: rgba(10, 24, 44, 0.9);
+  border: 1px solid rgba(56, 217, 255, 0.25);
+  border-left: 4px solid var(--trig-accent, var(--cyan));
+  border-radius: 5px;
+  color: var(--text-main);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.1s ease, border-color 0.12s ease, background 0.12s ease;
+}
+
+.picker-trigger-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--trig-accent, var(--cyan));
+  background: rgba(16, 38, 66, 0.96);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+}
+
+.picker-trigger-card.equipped {
+  border-color: var(--emerald);
+  background: rgba(16, 52, 54, 0.72);
+  box-shadow: 0 0 14px rgba(52, 245, 168, 0.24);
+}
+
+.ptc-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.ptc-name {
+  font-size: 14px;
+  color: #fff;
+}
+
+.ptc-role {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: rgba(56, 217, 255, 0.14);
+  color: var(--trig-accent, var(--cyan));
+}
+
+.picker-trigger-card.equipped .ptc-role {
+  background: rgba(52, 245, 168, 0.24);
+  color: var(--emerald);
+}
+
+.ptc-desc {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-dim);
+}
+
+.ptc-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: auto;
+}
+
+.ptc-tag {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  padding: 1px 6px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(56, 217, 255, 0.22);
+  border-radius: 3px;
+  color: var(--text-main);
+}
+
+.manual-section-heading {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--cyan);
+  margin: 12px 0 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(56, 217, 255, 0.24);
+}
+
+.manual-section-heading:first-child {
+  margin-top: 0;
+}
