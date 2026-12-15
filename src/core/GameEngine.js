@@ -4,7 +4,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { GAME_MODES, TEAMS, getDifficultyDef } from '../config/constants.js';
+import { GAME_MODES, TEAMS, SQUAD_META, getDifficultyDef, getWeatherDef } from '../config/constants.js';
 import { getMapDef } from '../config/maps.js';
 import { PhysicsWorld } from './PhysicsWorld.js';
 import { MapBuilder } from '../world/MapBuilder.js';
@@ -72,8 +72,13 @@ export class GameEngine {
     this.matchVictory = false;
     this.menuOrbitAngle = 0;
 
-    // オンラインPvP状態
+    // オンラインPvP & B級ランク戦状態
     this.isPvP = false;
+    this.isRankWar = false;
+    this.weatherId = 'clear';
+    this.squadTeams = [TEAMS.ALLY, TEAMS.ENEMY];
+    this.squadPoints = {};
+    this._pvpSquadScores = null;
     this.net = null;
     this.pvpHostId = null;
     this.myNetTeam = 'A';
@@ -241,7 +246,11 @@ export class GameEngine {
 
     this.events.on('bailout', ({ victim, attacker }) => {
       const by = attacker ? `（撃破: ${attacker.name}）` : '';
-      this.hud.pushFeed(`⚡ ${victim.name} がベイルアウト！${by}`, 'bailout');
+      const ptNote = this.isRankWar && attacker && attacker.team !== victim.team ? ' [+1pt]' : '';
+      if (this.isRankWar && !this.isPvP && attacker && attacker.team !== victim.team) {
+        this.squadPoints[attacker.team] = (this.squadPoints[attacker.team] || 0) + 1;
+      }
+      this.hud.pushFeed(`⚡ ${victim.name} がベイルアウト！${by}${ptNote}`, 'bailout');
       this.sound.playBailOut();
       if (victim.isPlayer) {
         this.hud.showBanner('TRION DEPLETED — BAIL OUT!', 2.2);
@@ -300,6 +309,7 @@ export class GameEngine {
     this.events.on('net:matchOver', (ev) => {
       if (!this.isPvP || this.mode === 'finished') return;
       this._pvpFinalScoreboard = ev.scoreboard || null;
+      this._pvpSquadScores = Array.isArray(ev.squadScores) ? ev.squadScores : null;
       if (Array.isArray(ev.scoreboard)) {
         for (const row of ev.scoreboard) {
           const f = this.fighters.find((x) => x.id === row.id);
@@ -414,6 +424,11 @@ export class GameEngine {
     this.aiControllers = [];
     this.player = null;
     this.isPvP = false;
+    this.isRankWar = false;
+    this.weatherId = 'clear';
+    this.squadTeams = [TEAMS.ALLY, TEAMS.ENEMY];
+    this.squadPoints = {};
+    this._pvpSquadScores = null;
     this.pvpHostId = null;
     this._pvpFinalScoreboard = null;
     this._netStateAccum = 0;
@@ -439,14 +454,18 @@ export class GameEngine {
     const modeDef = GAME_MODES.find((m) => m.id === config.modeId) || GAME_MODES[0];
     const diffDef = getDifficultyDef(config.difficultyId);
     const allyDiffDef = getDifficultyDef('normal');
-    this.mapGroup = MapBuilder.build(this.scene, this.physics, mapDef);
+    const weatherId = config.weatherId || 'clear';
+    this.weatherId = weatherId;
+    this.isRankWar = Boolean(modeDef.isRankWar);
+    this.mapGroup = MapBuilder.build(this.scene, this.physics, mapDef, weatherId);
 
-    // プレイヤー生成
+    // プレイヤー生成（部隊A / 自部隊）
     const playerSpawn = mapDef.spawns.ally[0];
     this.player = new Fighter({
       id: 'player',
       name: 'PLAYER (YOU)',
       team: TEAMS.ALLY,
+      netTeam: 'A',
       isPlayer: true,
       appearanceIndex: 0,
       stats: config.stats,
@@ -456,50 +475,91 @@ export class GameEngine {
     this.fighters.push(this.player);
     this.scene.add(this.player.model.root);
 
-    // 味方AI（3vs3時）
-    const allyArchetypes = ['attacker', 'shooter'];
-    const allyNames = ['ALLY-01 [近接]', 'ALLY-02 [射手]'];
-    for (let i = 1; i < modeDef.teamSize; i++) {
-      const arch = AI_ARCHETYPES[allyArchetypes[(i - 1) % allyArchetypes.length]];
-      const ally = new Fighter({
-        id: `ally_${i}`,
-        name: allyNames[(i - 1) % allyNames.length],
-        team: TEAMS.ALLY,
-        isPlayer: false,
-        appearanceIndex: i,
-        damageScale: allyDiffDef.damageMult,
-        stats: arch.stats,
-        loadout: arch.loadout,
-        spawn: mapDef.spawns.ally[i],
-      });
-      this.fighters.push(ally);
-      this.scene.add(ally.model.root);
-      this.aiControllers.push(new AIController(ally, arch.role, allyDiffDef));
-    }
+    if (this.isRankWar) {
+      // B級ランク戦（3部隊 or 4部隊バトルロイヤル・撃破+1pt＆最終生存+2pt）
+      const squadCount = modeDef.squadCount || 3;
+      this.squadTeams =
+        squadCount === 4
+          ? [TEAMS.ALLY, TEAMS.ENEMY, TEAMS.SQUAD_C, TEAMS.SQUAD_D]
+          : [TEAMS.ALLY, TEAMS.ENEMY, TEAMS.SQUAD_C];
+      this.squadPoints = {};
+      for (const st of this.squadTeams) this.squadPoints[st] = 0;
 
-    // 敵AI（1vs1時はオールラウンダー、3vs3時はアタッカー・シューター・オールラウンダーの3機編成）
-    const enemyOrder = modeDef.teamSize === 1 ? ['allrounder'] : ['attacker', 'shooter', 'allrounder'];
-    const enemyNames =
-      modeDef.teamSize === 1
-        ? [`CPU [${diffDef.id.toUpperCase()}]`]
-        : ['ENEMY-01 [近接]', 'ENEMY-02 [射手]', 'ENEMY-03 [万能]'];
+      const rivalSpecs = [
+        { team: TEAMS.ENEMY,   netTeam: 'B', spawn: (mapDef.spawns.enemy || mapDef.spawns.ally)[0],  role: 'attacker',   name: '赤部隊 [近接]' },
+        { team: TEAMS.SQUAD_C, netTeam: 'C', spawn: (mapDef.spawns.squadC || mapDef.spawns.enemy)[0], role: 'shooter',    name: '橙部隊 [射手]' },
+        { team: TEAMS.SQUAD_D, netTeam: 'D', spawn: (mapDef.spawns.squadD || mapDef.spawns.enemy)[0], role: 'allrounder', name: '紫部隊 [万能]' },
+      ];
+      for (let i = 0; i < squadCount - 1; i++) {
+        const spec = rivalSpecs[i];
+        const arch = AI_ARCHETYPES[spec.role];
+        const rival = new Fighter({
+          id: `rival_${spec.netTeam}`,
+          name: spec.name,
+          team: spec.team,
+          netTeam: spec.netTeam,
+          isPlayer: false,
+          appearanceIndex: i + 1,
+          damageScale: diffDef.damageMult,
+          stats: arch.stats,
+          loadout: arch.loadout,
+          spawn: spec.spawn,
+        });
+        this.fighters.push(rival);
+        this.scene.add(rival.model.root);
+        this.aiControllers.push(new AIController(rival, arch.role, diffDef));
+      }
+    } else {
+      this.squadTeams = [TEAMS.ALLY, TEAMS.ENEMY];
+      this.squadPoints = { [TEAMS.ALLY]: 0, [TEAMS.ENEMY]: 0 };
 
-    for (let i = 0; i < modeDef.teamSize; i++) {
-      const arch = AI_ARCHETYPES[enemyOrder[i]];
-      const enemy = new Fighter({
-        id: `enemy_${i}`,
-        name: enemyNames[i],
-        team: TEAMS.ENEMY,
-        isPlayer: false,
-        appearanceIndex: i,
-        damageScale: diffDef.damageMult,
-        stats: arch.stats,
-        loadout: arch.loadout,
-        spawn: mapDef.spawns.enemy[i],
-      });
-      this.fighters.push(enemy);
-      this.scene.add(enemy.model.root);
-      this.aiControllers.push(new AIController(enemy, arch.role, diffDef));
+      // 味方AI（3vs3時）
+      const allyArchetypes = ['attacker', 'shooter'];
+      const allyNames = ['ALLY-01 [近接]', 'ALLY-02 [射手]'];
+      for (let i = 1; i < modeDef.teamSize; i++) {
+        const arch = AI_ARCHETYPES[allyArchetypes[(i - 1) % allyArchetypes.length]];
+        const ally = new Fighter({
+          id: `ally_${i}`,
+          name: allyNames[(i - 1) % allyNames.length],
+          team: TEAMS.ALLY,
+          netTeam: 'A',
+          isPlayer: false,
+          appearanceIndex: i,
+          damageScale: allyDiffDef.damageMult,
+          stats: arch.stats,
+          loadout: arch.loadout,
+          spawn: mapDef.spawns.ally[i],
+        });
+        this.fighters.push(ally);
+        this.scene.add(ally.model.root);
+        this.aiControllers.push(new AIController(ally, arch.role, allyDiffDef));
+      }
+
+      // 敵AI（1vs1時はオールラウンダー、3vs3時は3機編成）
+      const enemyOrder = modeDef.teamSize === 1 ? ['allrounder'] : ['attacker', 'shooter', 'allrounder'];
+      const enemyNames =
+        modeDef.teamSize === 1
+          ? [`CPU [${diffDef.id.toUpperCase()}]`]
+          : ['ENEMY-01 [近接]', 'ENEMY-02 [射手]', 'ENEMY-03 [万能]'];
+
+      for (let i = 0; i < modeDef.teamSize; i++) {
+        const arch = AI_ARCHETYPES[enemyOrder[i]];
+        const enemy = new Fighter({
+          id: `enemy_${i}`,
+          name: enemyNames[i],
+          team: TEAMS.ENEMY,
+          netTeam: 'B',
+          isPlayer: false,
+          appearanceIndex: i,
+          damageScale: diffDef.damageMult,
+          stats: arch.stats,
+          loadout: arch.loadout,
+          spawn: mapDef.spawns.enemy[i],
+        });
+        this.fighters.push(enemy);
+        this.scene.add(enemy.model.root);
+        this.aiControllers.push(new AIController(enemy, arch.role, diffDef));
+      }
     }
 
     this.elapsedSec = 0;
@@ -507,11 +567,15 @@ export class GameEngine {
     this.mode = 'playing';
     this.paused = false;
 
-    this.hud.initMatch(modeDef, mapDef, this.player, this.fighters);
+    const weatherDef = getWeatherDef(weatherId);
+    this.hud.initMatch(modeDef, mapDef, this.player, this.fighters, { isRankWar: this.isRankWar, weatherName: weatherDef.name });
     document.getElementById('hud-ping-pill')?.classList.add('hidden');
     this.hud.show();
-    this.hud.showBanner('TRIGGER ON — COMBAT START', 1.8);
-    this.hud.pushFeed(`ステージ「${mapDef.name}」で戦闘開始！`, 'normal');
+    this.hud.showBanner(
+      this.isRankWar ? `B級ランク戦（${modeDef.squadCount}部隊） — TRIGGER ON!` : 'TRIGGER ON — COMBAT START',
+      2.0
+    );
+    this.hud.pushFeed(`ステージ「${mapDef.name}」/ 視界「${weatherDef.name}」で戦闘開始！`, 'normal');
 
     this.sound.unlock();
     this.sound.playTriggerOn();
@@ -528,26 +592,51 @@ export class GameEngine {
     this._clearSceneWorld();
 
     this.isPvP = true;
+    this.isRankWar = Boolean(matchPayload.isRankWar);
+    this.weatherId = matchPayload.weatherId || 'clear';
     this.net = net;
     this.pvpHostId = matchPayload.hostId;
 
     const mapDef = getMapDef(matchPayload.mapId);
+    const fmtLabel =
+      matchPayload.format === 'rank3'
+        ? 'ONLINE B級ランク戦 (3部隊)'
+        : matchPayload.format === 'rank4'
+          ? 'ONLINE B級ランク戦 (4部隊)'
+          : `ONLINE ${String(matchPayload.format || '1v1').toUpperCase()} PvP`;
     const modeDef = {
       id: `pvp_${matchPayload.format}`,
-      name: `ONLINE ${String(matchPayload.format || '1v1').toUpperCase()} PvP`,
+      name: fmtLabel,
       teamSize: matchPayload.teamSize || 1,
+      isRankWar: this.isRankWar,
     };
-    this.mapGroup = MapBuilder.build(this.scene, this.physics, mapDef);
+    this.mapGroup = MapBuilder.build(this.scene, this.physics, mapDef, this.weatherId);
 
     const meEntry = matchPayload.fighters.find((f) => f.id === net.clientId);
     this.myNetTeam = meEntry ? meEntry.team : 'A';
+    const netTeams = Array.isArray(matchPayload.teams) && matchPayload.teams.length > 0 ? matchPayload.teams : ['A', 'B'];
+    const otherNetTeams = netTeams.filter((t) => t !== this.myNetTeam);
+    const visualEnemySlots = [TEAMS.ENEMY, TEAMS.SQUAD_C, TEAMS.SQUAD_D];
+    const netToVisualTeam = { [this.myNetTeam]: TEAMS.ALLY };
+    otherNetTeams.forEach((t, idx) => {
+      netToVisualTeam[t] = visualEnemySlots[idx % visualEnemySlots.length];
+    });
+    this.squadTeams = netTeams.map((t) => netToVisualTeam[t]);
+
     const amHost = this.isPvPHost();
     const aiDiff = getDifficultyDef('normal');
 
     for (const entry of matchPayload.fighters) {
       const isMe = entry.id === net.clientId;
-      const visualTeam = entry.team === this.myNetTeam ? TEAMS.ALLY : TEAMS.ENEMY;
-      const spawnPool = entry.team === 'A' ? mapDef.spawns.ally : mapDef.spawns.enemy;
+      const visualTeam = netToVisualTeam[entry.team] || TEAMS.ENEMY;
+      const spawnPool =
+        entry.team === 'A'
+          ? mapDef.spawns.ally
+          : entry.team === 'B'
+            ? mapDef.spawns.enemy
+            : entry.team === 'C'
+              ? mapDef.spawns.squadC || mapDef.spawns.enemy
+              : mapDef.spawns.squadD || mapDef.spawns.enemy;
       const spawn = spawnPool[entry.slot % spawnPool.length];
       const isLocalAI = Boolean(entry.isAI && amHost);
       const isRemote = !isMe && !isLocalAI;
@@ -611,11 +700,12 @@ export class GameEngine {
     this.mode = 'playing';
     this.paused = false;
 
-    this.hud.initMatch(modeDef, mapDef, this.player, this.fighters);
+    const weatherDef = getWeatherDef(this.weatherId);
+    this.hud.initMatch(modeDef, mapDef, this.player, this.fighters, { isRankWar: this.isRankWar, weatherName: weatherDef.name });
     document.getElementById('hud-ping-pill')?.classList.remove('hidden');
     this.hud.show();
     this.hud.showBanner(`ONLINE PvP [${matchPayload.roomId}] — TRIGGER ON!`, 2.0);
-    this.hud.pushFeed(`オンライン対戦開始！（ルーム ${matchPayload.roomId} / ${mapDef.name}）`, 'normal');
+    this.hud.pushFeed(`オンライン対戦開始！（ルーム ${matchPayload.roomId} / ${mapDef.name} / ${weatherDef.name}）`, 'normal');
 
     this.sound.unlock();
     this.sound.playTriggerOn();
@@ -787,11 +877,12 @@ export class GameEngine {
       }
     }
 
-    // 3. プロジェクタイル＆エフェクト更新
+    // 3. プロジェクタイル・エスクード/スパイダー設置物・エフェクト更新
+    this.triggers.updateDeployables(dt, this.fighters);
     this.triggers.updateProjectiles(dt, this.fighters);
     this.effects.update(dt);
 
-    // 3.5 頭上3Dトリオンバーの更新（壁裏・バッグワーム敵は非表示）
+    // 3.5 頭上3Dトリオンバーの更新（壁裏・バッグワーム・カメレオン敵は非表示）
     const viewerEye = this.player ? this.player.getEyePosition() : this.camera.position;
     for (const f of this.fighters) {
       if (f.isPlayer) continue;
@@ -802,7 +893,7 @@ export class GameEngine {
       const isAlly = f.team === TEAMS.ALLY;
       const visible =
         isAlly ||
-        (!f.bagwormActive && this.physics.hasLineOfSight(viewerEye, f.getCenterPosition()));
+        (!f.bagwormActive && !f.chameleonActive && this.physics.hasLineOfSight(viewerEye, f.getCenterPosition()));
       f.model.updateOverheadBar(this.camera, f.trion / f.maxTrion, visible);
     }
 
@@ -810,20 +901,58 @@ export class GameEngine {
     this.hud.setAimAssistActive(this.aimAssistActive);
     this.hud.update(dt, this.elapsedSec, this.player, this.fighters, this.physics, this.camera);
 
-    // 5. 勝敗判定（オフラインCPU戦はローカル判定／オンラインPvPはサーバー確定のnet:matchOverで終了）
+    // 5. 勝敗判定（オフラインCPU戦／B級ランク戦はローカル判定／オンラインPvPはサーバー確定のnet:matchOverで終了）
     if (this.mode === 'playing' && !this.isPvP) {
-      const aliveAllies = this.fighters.filter((f) => f.team === TEAMS.ALLY && f.alive).length;
-      const aliveEnemies = this.fighters.filter((f) => f.team === TEAMS.ENEMY && f.alive).length;
+      if (this.isRankWar) {
+        const survivingSquads = this.squadTeams.filter((st) =>
+          this.fighters.some((f) => f.team === st && f.alive)
+        );
+        if (survivingSquads.length <= 1) {
+          this.mode = 'ending';
+          this.endDelayTimer = 1.65;
+          const survivor = survivingSquads[0] || TEAMS.ALLY;
+          const scores = this.squadTeams.map((st) => {
+            const members = this.fighters.filter((f) => f.team === st);
+            const kills = members.reduce((s, f) => s + f.kills, 0);
+            const damage = Math.round(members.reduce((s, f) => s + f.damageDealt, 0));
+            const survived = st === survivor && members.some((f) => f.alive);
+            const survivalBonus = survived ? 2 : 0;
+            const meta = SQUAD_META[st] || SQUAD_META.enemy;
+            return {
+              team: meta.code,
+              visualTeam: st,
+              label: st === TEAMS.ALLY ? 'あなた (TEAM A)' : meta.label,
+              kills,
+              survivalBonus,
+              points: kills + survivalBonus,
+              survived,
+              damage,
+            };
+          });
+          scores.sort((a, b) => {
+            if (b.points !== a.points) return b.points - a.points;
+            if (b.survived !== a.survived) return (b.survived ? 1 : 0) - (a.survived ? 1 : 0);
+            return b.damage - a.damage;
+          });
+          this._pvpSquadScores = scores;
+          this.matchVictory = scores[0].visualTeam === TEAMS.ALLY;
+        }
+      } else {
+        const aliveAllies = this.fighters.filter((f) => f.team === TEAMS.ALLY && f.alive).length;
+        const aliveEnemies = this.fighters.filter((f) => f.team === TEAMS.ENEMY && f.alive).length;
 
-      if (aliveEnemies === 0 || aliveAllies === 0) {
-        this.mode = 'ending';
-        this.matchVictory = aliveEnemies === 0;
-        this.endDelayTimer = 1.65; // ベイルアウト光の柱を見届ける余韻
+        if (aliveEnemies === 0 || aliveAllies === 0) {
+          this.mode = 'ending';
+          this.matchVictory = aliveEnemies === 0;
+          this.endDelayTimer = 1.65; // ベイルアウト光の柱を見届ける余韻
+        }
       }
     } else if (this.mode === 'ending') {
       this.endDelayTimer -= dt;
       if (this.endDelayTimer <= 0) {
         const wasPvP = this.isPvP;
+        const wasRankWar = this.isRankWar;
+        const squadScores = this._pvpSquadScores;
         this.mode = 'finished';
         this.sound.stopBgm();
         this.sound.playResult(this.matchVictory);
@@ -837,6 +966,9 @@ export class GameEngine {
             player: this.player,
             fighters: this.fighters,
             isPvP: wasPvP,
+            isRankWar: wasRankWar,
+            squadScores,
+            myNetTeam: this.myNetTeam,
           });
         }
       }
@@ -849,7 +981,7 @@ export class GameEngine {
   _updateTPSCamera(fighter, dt = 0.016) {
     const scoped = fighter.isScoped();
     const speedBoost = fighter.stepTimer > 0 || (!fighter.grounded && fighter.velocity.y > 6);
-    const targetFov = scoped ? 26 : speedBoost ? 71 : 64;
+    const targetFov = scoped ? fighter.getScopeFov() : speedBoost ? 71 : 64;
     if (Math.abs(this.camera.fov - targetFov) > 0.1) {
       this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 11);
       this.camera.updateProjectionMatrix();
