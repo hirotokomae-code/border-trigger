@@ -177,6 +177,18 @@ export const RECOMMENDED_BUILDS = [
       sub:  ['bagworm', 'escudo', 'grasshopper', 'shield'],
     },
   },
+  {
+    id: 'lead_tactician',
+    name: '鉛弾レッドバレット',
+    badge: '盾貫通・拘束',
+    color: 'purple',
+    desc: 'アステロイドやアイビスと「レッドバレット」をLINKED連動！敵のシールドを完全貫通して黒い重りで足止めし、弧月や通常弾へ切り替えて仕留める三輪隊式ビルド。',
+    stats: { trion: 6, attack: 5, mobility: 5, technique: 4 },
+    loadout: {
+      main: ['asteroid', 'kogetsu', 'ibis', 'shield'],
+      sub:  ['lead_bullet', 'shield', 'grasshopper', 'bagworm'],
+    },
+  },
 ];
 
 export const WEATHER_MODES = [
@@ -235,35 +247,54 @@ export const GAME_MODES = [
 export const AI_DIFFICULTIES = [
   {
     id: 'easy',
-    name: 'EASY（初級）',
-    desc: '練習・操作慣れ向け。敵の命中精度と攻撃頻度が控えめ',
+    name: 'LV.1（初級）',
+    desc: '反応・精度・防御が控えめ。練習や操作慣れに最適',
     aimJitter: 1.45,
     damageMult: 0.62,
     attackInterval: 1.05,
-    turnSpeed: 5.2,
+    turnSpeed: 5.0,
+    shieldRate: 0.008,
+    stepRate: 0.010,
     useFullAttack: false,
   },
   {
     id: 'normal',
-    name: 'NORMAL（標準）',
-    desc: 'バランスの良い実戦難易度。攻防の駆け引きを楽しめる',
+    name: 'LV.2（標準）',
+    desc: 'バランスの良い実戦レベル。回避や盾の駆け引きを楽しめる',
     aimJitter: 0.72,
     damageMult: 0.78,
-    attackInterval: 0.58,
+    attackInterval: 0.56,
     turnSpeed: 6.8,
+    shieldRate: 0.017,
+    stepRate: 0.025,
     useFullAttack: true,
   },
   {
     id: 'hard',
-    name: 'HARD（A級）',
-    desc: '高反応・高精度の本格派。フルアタックや集中シールドを多用',
+    name: 'LV.3（エース級）',
+    desc: '高反応・高精度・積極回避。フルアタック＆集中シールド多用',
     aimJitter: 0.24,
     damageMult: 1.0,
     attackInterval: 0.18,
-    turnSpeed: 9.0,
+    turnSpeed: 9.2,
+    shieldRate: 0.032,
+    stepRate: 0.048,
     useFullAttack: true,
   },
 ];
+
+export const CPU_PRESETS = [
+  { id: 'random',     name: 'ランダム',       desc: '戦型を自動ミックス配置' },
+  { id: 'allrounder', name: 'バランス型',     desc: '弧月＋弾幕＋鉛弾の万能型' },
+  { id: 'attacker',   name: 'アタッカー特化', desc: '弧月・旋空・スコーピオン近接' },
+  { id: 'shooter',    name: 'シューター特化', desc: 'アステロイド・ハウンド・バイパー' },
+  { id: 'sniper',     name: 'スナイパー型',   desc: 'アイビス・イーグレット遠距離狙撃' },
+  { id: 'raygust',    name: 'レイガスト突撃', desc: '物理盾＋スラスター高速突進' },
+];
+
+export function getCpuPresetDef(id) {
+  return CPU_PRESETS.find((p) => p.id === id) || CPU_PRESETS[0];
+}
 
 export function getDifficultyDef(id) {
   return AI_DIFFICULTIES.find((d) => d.id === id) || AI_DIFFICULTIES[1];
