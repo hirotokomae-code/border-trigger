@@ -1,6 +1,6 @@
 {
   "name": "border-trigger",
-  "version": "1.3.0",
+  "version": "2.5.0",
   "description": "BORDER TRIGGER — 3D TPS Tactical Trigger Action Game with Real-Time Online PvP",
   "main": "server.js",
   "scripts": {

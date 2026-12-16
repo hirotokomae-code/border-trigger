@@ -36,15 +36,15 @@
     <div class="setup-shell">
       <header class="setup-header">
         <div class="brand">
-          <div class="brand-tag">BORDER DEFENSE AGENCY // SIMULATION SYSTEM</div>
-          <h1>BORDER <span>TRIGGER</span></h1>
+          <div class="brand-tag">BORDER DEFENSE AGENCY // SIMULATION SYSTEM v2.5.0</div>
+          <h1>BORDER <span>TRIGGER</span> <small class="ver-pill">v2.5.0</small></h1>
         </div>
         <div class="header-meta">
           <span id="net-status-pill" class="net-status-pill">● CONNECTING...</span>
           <button type="button" id="btn-toggle-sound" class="btn-sound">🔊 音声 ON</button>
           <button type="button" id="btn-open-manual" class="btn-manual">? 説明書・操作ガイド</button>
           <span class="badge badge-cyan">3D TPS TACTICAL ARENA</span>
-          <span class="badge badge-dim">BUILD v2.0</span>
+          <span class="badge badge-dim">BUILD v2.5.0</span>
         </div>
       </header>
 
@@ -141,8 +141,13 @@
             </div>
 
             <div class="option-group">
-              <label class="option-label">AI難易度</label>
+              <label class="option-label">CPUレベル（強さ・反応・防御）</label>
               <div id="difficulty-selector" class="card-selector card-selector-3"></div>
+            </div>
+
+            <div class="option-group">
+              <label class="option-label">CPU装備プリセット（戦型）</label>
+              <div id="cpu-preset-selector" class="card-selector card-selector-3"></div>
             </div>
           </div>
 
@@ -198,7 +203,7 @@
           <div class="controls-card">
             <div class="controls-title">操作ガイド（PC）</div>
             <ul class="controls-list">
-              <li><kbd>W A S D</kbd> 移動 / <kbd>Space</kbd> ジャンプ / <kbd>Shift</kbd> 高速ステップ</li>
+              <li><kbd>W A S D</kbd> 移動 / <kbd>Space</kbd> ジャンプ / <kbd>Shift</kbd> 機動ショートカット（グラスホッパー・スラスター・鉛弾解除）</li>
               <li><kbd>マウス</kbd> 視点操作 / <kbd>左クリック</kbd> MAIN使用 / <kbd>右クリック</kbd> SUB使用</li>
               <li><kbd>1 - 4</kbd> MAIN切替 / <kbd>Q / E</kbd>・<kbd>ホイール</kbd>・<kbd>Z X C V</kbd> SUB切替</li>
               <li><kbd>F</kbd>・<kbd>中クリック</kbd> MAIN(右手)モード切替 / <kbd>R</kbd> SUB(左手)モード切替</li>
@@ -225,6 +230,7 @@
        IN-GAME TACTICAL HUD
        ========================================================= -->
   <div id="battle-hud" class="hud-layer hidden">
+    <div id="hud-perf-badge" class="hud-perf-badge perf-good">60 FPS · LOCAL</div>
     <div id="damage-flash" class="damage-flash"></div>
     <div id="pinch-noise" class="pinch-noise hidden"></div>
     <div id="damage-popup-layer" class="damage-popup-layer"></div>
@@ -324,6 +330,13 @@
 
       <!-- Center: Trion Body & Step Gauge -->
       <div class="vitals-box">
+        <div id="hud-lead-warning" class="lead-warning-box hidden">
+          <div class="lead-warn-top">
+            <span id="hud-lead-text">⚠ HEAVY / LEAD BOUND (鉛弾拘束 Lv.1)</span>
+            <span class="lead-warn-hint">Shift: 22ENG解除</span>
+          </div>
+          <div class="lead-bar-track"><div id="hud-lead-fill" class="lead-bar-fill"></div></div>
+        </div>
         <div class="vitals-status-row">
           <span id="hud-trion-leak" class="leak-warning hidden">⚠ TRION LEAK - MOBILITY DOWN</span>
           <span id="hud-full-attack" class="full-attack-badge hidden">FULL ATTACK</span>
@@ -340,7 +353,7 @@
 
         <div class="sub-bars">
           <div class="mini-bar-item">
-            <span>STEP</span>
+            <span>HOP/RUSH</span>
             <div class="mini-bar-track"><div id="hud-step-fill" class="mini-bar-fill step-fill"></div></div>
           </div>
           <div class="mini-bar-item">
@@ -390,6 +403,10 @@
         <label class="pause-toggle">
           <input type="checkbox" id="touch-ui-toggle" />
           <span>スマホ・タッチ仮想パッド（OFF）</span>
+        </label>
+        <label class="pause-toggle">
+          <input type="checkbox" id="perf-counter-toggle" checked />
+          <span>FPS / Ping カウンター表示（ON）</span>
         </label>
         <div class="pause-setting">
           <label>グラフィック品質（負荷調整）</label>
@@ -504,7 +521,7 @@
     <div class="picker-shell">
       <header class="picker-header">
         <div>
-          <div class="brand-tag">TRIGGER ARMORY // 18 TRIGGERS AVAILABLE</div>
+          <div class="brand-tag">TRIGGER ARMORY // 19 TRIGGERS AVAILABLE</div>
           <h2 id="trigger-picker-title">トリガーを選択</h2>
         </div>
         <div class="picker-header-actions">
@@ -519,13 +536,13 @@
   </section>
 
   <!-- =========================================================
-       TACTICAL MANUAL MODAL (説明書 v2.0)
+       TACTICAL MANUAL MODAL (説明書 v2.5.0)
        ========================================================= -->
   <section id="manual-modal" class="screen-overlay hidden" aria-modal="true" role="dialog">
     <div class="manual-shell">
       <header class="manual-header">
         <div>
-          <div class="brand-tag">BORDER DEFENSE AGENCY // FIELD MANUAL v2.0</div>
+          <div class="brand-tag">BORDER DEFENSE AGENCY // FIELD MANUAL v2.5.0</div>
           <h2>BORDER TRIGGER 説明書</h2>
         </div>
         <button type="button" id="btn-close-manual" class="btn-close-manual" aria-label="閉じる">✕ 閉じる</button>
@@ -533,7 +550,7 @@
 
       <nav class="manual-tabs" id="manual-tabs">
         <button type="button" class="manual-tab active" data-tab="controls">01. 操作方法（PC・スマホ）</button>
-        <button type="button" class="manual-tab" data-tab="triggers">02. 全18種トリガー解説</button>
+        <button type="button" class="manual-tab" data-tab="triggers">02. 全19種トリガー解説</button>
         <button type="button" class="manual-tab" data-tab="rules">03. ルール・B級ランク戦・天候</button>
         <button type="button" class="manual-tab" data-tab="tips">04. オンラインPvP・攻略</button>
       </nav>
@@ -588,8 +605,8 @@
               <p>近接の基準となる刀型ブレード（威力31/強54・消費0ENG）。リーチと威力が安定しており、振り終わり硬直を管理しつつ戦う王道近接。</p>
             </div>
             <div class="manual-card">
-              <h3>旋空 <span class="tag-cyan">KOGETSU+ / 片手OK</span></h3>
-              <p><strong>片手装備だけで単独発動可能！</strong>14.5mの広範囲一閃を放ち壁も真っ二つ（威力62・消費24ENG・CD4.6秒）。反対の手に弧月があるとCD0.6秒短縮。</p>
+              <h3>旋空 <span class="tag-cyan">KOGETSU+ / LINKED片手連動</span></h3>
+              <p><strong>原作準拠の片手連動！</strong>弧月と同時選択すると<strong>LINKED</strong>状態になり、<strong>弧月の長押しチャージだけ</strong>で14.5m広範囲一閃「旋空弧月」（威力62・消費24ENG・CD4.0秒）が自動発動（単独押下も可）。</p>
             </div>
             <div class="manual-card">
               <h3>スコーピオン <span class="tag-emerald">ATTACKER / マンティス対応</span></h3>
@@ -597,11 +614,11 @@
             </div>
             <div class="manual-card">
               <h3>レイガスト <span class="tag-cyan">ATTACK/DEF</span></h3>
-              <p><kbd>F</kbd>で<strong>ブレード（威力25/42）</strong>⇔<strong>高耐久物理盾（被ダメ0.42x）</strong>に変形。スラスターと併用すると盾を構えながら突進できる。</p>
+              <p>MAINは<kbd>F</kbd>／SUBは<kbd>R</kbd>で<strong>ブレード（威力25/42）</strong>⇔<strong>高耐久物理盾（被ダメ0.42x）</strong>に変形。スラスターと同時選択（LINKED）すると盾や刃を維持したまま<kbd>Shift</kbd>でジェット突進できる。</p>
             </div>
             <div class="manual-card">
-              <h3>スラスター <span class="tag-cyan">RUSH ATK / 片手OK</span></h3>
-              <p><strong>片手装備で単独発動OK＆突進攻撃対応！</strong>ジェット噴射で体当たりし<strong>38ダメージ＋大吹き飛ばし（盾削り1.35倍・壁破壊65）</strong>を与える（20ENG・CD3.0秒）。</p>
+              <h3>スラスター <span class="tag-cyan">RUSH ATK / LINKED片手連動</span></h3>
+              <p><strong>原作準拠の片手連動！</strong>レイガストと同時選択（<strong>LINKED</strong>）するだけで、<kbd>Shift</kbd>ステップやブレード強斬撃が自動で<strong>ジェット突進体当たり（38DMG・盾削り1.35倍・壁破壊65・20ENG・CD3.0s）</strong>へ強化される（単独押下も可）。</p>
             </div>
           </div>
 
@@ -625,19 +642,19 @@
             </div>
           </div>
 
-          <div class="manual-section-heading">🎯 スナイパー（3種の狙撃トリガー）</div>
+          <div class="manual-section-heading">🎯 スナイパー（3種の狙撃トリガー・腰撃ちレティクル非表示）</div>
           <div class="manual-trigger-grid">
             <div class="manual-card">
               <h3>アイビス <span class="tag-red">SNIPER / 重狙撃</span></h3>
-              <p>単発威力78・シールド貫通+32%・2.4倍スコープの最強火力砲。最大消費28ENG・CD2.85秒、非スコープ近距離（10m未満）は大きく弱体化。</p>
+              <p>単発威力78・シールド貫通+32%・2.4倍スコープの最強火力砲。腰撃ち時は<strong>レティクル非表示＆エイムアシスト無＆大きく拡散</strong>するためスコープ（ADS）狙撃が必須。</p>
             </div>
             <div class="manual-card">
               <h3>ライトニング <span class="tag-cyan">NEW / 速射狙撃</span></h3>
-              <p>CD0.95秒・省エネ10ENG・1.8倍スコープの軽量速射スナイパー。威力36と控えめだが機動戦や援護射撃で圧倒的な取り回しを誇る。</p>
+              <p>CD0.95秒・省エネ10ENG・1.8倍スコープの軽量速射スナイパー。威力38と控えめだがスコープ展開からの援護射撃で圧倒的な取り回しを誇る（腰撃ち照準無・拡散）。</p>
             </div>
             <div class="manual-card">
               <h3>イーグレット <span class="tag-amber">NEW / 長射程</span></h3>
-              <p><strong>最長射程150m・2.8倍スコープ</strong>を備える王道バランス型（威力56・貫通+22%・18ENG・CD1.75秒）。遠距離制圧の要。</p>
+              <p><strong>最長射程150m・2.8倍スコープ</strong>を備える王道バランス型（威力58・貫通+22%・18ENG・CD1.70秒）。腰撃ち照準無・拡散のためスコープで確実に射抜こう。</p>
             </div>
           </div>
 
@@ -664,8 +681,12 @@
               <p>片手単独で半径4.6mの立体ワイヤー陣（最大3箇所・18秒・14ENG）を展開。侵入した<strong>敵の移動速度-40%</strong>、<strong>味方は+15%加速</strong>の玉狛戦法！</p>
             </div>
             <div class="manual-card">
-              <h3>グラスホッパー <span class="tag-emerald">MOBILITY</span></h3>
-              <p>光の六角足場で地上・空中問わず高速立体跳躍。<strong>最大2スタック（3秒で1回復）</strong>・消費10ENG。屋上確保や爆風回避に大活躍。</p>
+              <h3>レッドバレット <span class="tag-purple">NEW / 鉛弾・LINKED</span></h3>
+              <p>シューター・スナイパーと同時選択（<strong>LINKED</strong>）すると弾が黒い「鉛弾」へ変化（消費+5/+10ENG・弾速-22%）。ダメージ極小の代わりに<strong>シールド＆レイガストを完全貫通</strong>して重りを付着させ、1〜2発で鈍足＋回避封じ、3発以上で移動不能にする！8.5秒経過・35被ダメ・<kbd>Shift</kbd>(22ENG消費)で解除。</p>
+            </div>
+            <div class="manual-card">
+              <h3>グラスホッパー <span class="tag-emerald">MOBILITY / 2モード</span></h3>
+              <p>光の六角足場で高速機動する専用トリガー（<strong>最大3スタック・2.3秒で1回復</strong>）。MAINは<kbd>F</kbd>／SUBは<kbd>R</kbd>で<strong>高速ステップ（水平回避・8ENG）</strong>⇔<strong>立体跳躍（上空跳躍・10ENG）</strong>を切替でき、起動中は<kbd>Shift</kbd>でも即座に水平ステップ発動可能！</p>
             </div>
           </div>
         </div>
