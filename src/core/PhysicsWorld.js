@@ -10,6 +10,10 @@ export class PhysicsWorld {
     this.solids = [];
     this.halfSize = 42;
     this.wallHeight = 10;
+    this._tmpA = new THREE.Vector3();
+    this._tmpB = new THREE.Vector3();
+    this._tmpC = new THREE.Vector3();
+    this._tmpD = new THREE.Vector3();
   }
 
   reset(mapSize, wallHeight) {
@@ -39,11 +43,25 @@ export class PhysicsWorld {
     if (pos.z < -bound) { pos.z = -bound; vel.z = 0; }
     if (pos.z > bound)  { pos.z = bound;  vel.z = 0; }
 
-    // 水平AABB押し戻し（低い段差はステップアップ可能）
+    // 水平AABB / OBB押し戻し（低い段差や斜めスロープはスムーズに登る）
     const stepUpMax = 0.85;
     for (let i = 0; i < this.solids.length; i++) {
       const b = this.solids[i];
       if (b.destroyed) continue;
+
+      if (b.isOBB) {
+        if (
+          pos.x + radius < b.minX || pos.x - radius > b.maxX ||
+          pos.z + radius < b.minZ || pos.z - radius > b.maxZ ||
+          pos.y + height < b.minY - 0.1 || pos.y > b.maxY + 0.35
+        ) {
+          continue;
+        }
+        if (this._resolveCharacterOBB(pos, vel, radius, height, b)) {
+          grounded = true;
+        }
+        continue;
+      }
 
       if (pos.y + height <= b.minY + 0.05 || pos.y >= b.maxY - 0.05) continue;
 
@@ -95,7 +113,7 @@ export class PhysicsWorld {
 
     for (let i = 0; i < this.solids.length; i++) {
       const b = this.solids[i];
-      if (b.destroyed) continue;
+      if (b.destroyed || b.isOBB) continue;
 
       if (
         pos.x + radius <= b.minX ||
@@ -119,7 +137,126 @@ export class PhysicsWorld {
       }
     }
 
+    // OBBの最終垂直スナップ（斜めスロープからの着地・追従を安定化）
+    for (let i = 0; i < this.solids.length; i++) {
+      const b = this.solids[i];
+      if (b.destroyed || !b.isOBB) continue;
+      if (
+        pos.x + radius < b.minX || pos.x - radius > b.maxX ||
+        pos.z + radius < b.minZ || pos.z - radius > b.maxZ
+      ) {
+        continue;
+      }
+      if (this._snapCharacterToOBBTop(pos, vel, prevY, b)) {
+        grounded = true;
+      }
+    }
+
     return grounded;
+  }
+
+  /**
+   * 傾斜・任意角度OBB（斜めエスクード等）に対するキャラクター衝突解決。
+   * 上面が傾斜している場合（normal.y > 0.45）はスロープとして滑らかに登れる。
+   */
+  _resolveCharacterOBB(pos, vel, radius, height, b) {
+    let grounded = false;
+    const sampleHeights = [0.45, 1.05, height - 0.32];
+    const pWorld = this._tmpA;
+    const pLocal = this._tmpB;
+    const clamped = this._tmpC;
+    const pushWorld = this._tmpD;
+    const hx = b.halfExtents.x;
+    const hy = b.halfExtents.y;
+    const hz = b.halfExtents.z;
+
+    for (let s = 0; s < sampleHeights.length; s++) {
+      pWorld.set(pos.x, pos.y + sampleHeights[s], pos.z);
+      pLocal.copy(pWorld).sub(b.center).applyQuaternion(b.invQuat);
+
+      clamped.set(
+        Math.max(-hx, Math.min(hx, pLocal.x)),
+        Math.max(-hy, Math.min(hy, pLocal.y)),
+        Math.max(-hz, Math.min(hz, pLocal.z))
+      );
+
+      const dx = pLocal.x - clamped.x;
+      const dy = pLocal.y - clamped.y;
+      const dz = pLocal.z - clamped.z;
+      const distSq = dx * dx + dy * dy + dz * dz;
+
+      if (distSq >= radius * radius) continue;
+
+      let pushLen = 0;
+      if (distSq > 1e-6) {
+        const dist = Math.sqrt(distSq);
+        pushLen = radius - dist;
+        pushWorld.set(dx / dist, dy / dist, dz / dist);
+      } else {
+        // 内部に入り込んだ場合は最短面法線へ押し出し
+        const px = hx - Math.abs(pLocal.x);
+        const py = hy - Math.abs(pLocal.y);
+        const pz = hz - Math.abs(pLocal.z);
+        if (pz <= px && pz <= py) {
+          pushWorld.set(0, 0, pLocal.z >= 0 ? 1 : -1);
+          pushLen = pz + radius;
+        } else if (px <= py) {
+          pushWorld.set(pLocal.x >= 0 ? 1 : -1, 0, 0);
+          pushLen = px + radius;
+        } else {
+          pushWorld.set(0, pLocal.y >= 0 ? 1 : -1, 0);
+          pushLen = py + radius;
+        }
+      }
+
+      pushWorld.applyQuaternion(b.quat).normalize();
+
+      if (pushWorld.y > 0.45 && vel.y <= 2.2) {
+        // 歩行可能なスロープ／上面：水平を止めずに上へ持ち上げる
+        const lift = pushLen / Math.max(0.45, pushWorld.y);
+        if (lift <= 0.95) {
+          pos.y += Math.max(0.01, lift * 0.72);
+          vel.y = Math.max(0, vel.y);
+          grounded = true;
+          continue;
+        }
+      }
+
+      if (pushWorld.y < -0.55) {
+        // 斜めカバーの裏面・天井面：頭ぶつけ＋水平押し出し
+        pos.x += pushWorld.x * pushLen;
+        pos.z += pushWorld.z * pushLen;
+        if (vel.y > 0) vel.y = 0;
+      } else {
+        pos.x += pushWorld.x * pushLen;
+        pos.z += pushWorld.z * pushLen;
+      }
+    }
+
+    return grounded;
+  }
+
+  /**
+   * 足元下向きレイで傾斜エスクード上面への着地・スロープ歩行を安定スナップする。
+   */
+  _snapCharacterToOBBTop(pos, vel, prevY, b) {
+    if (vel.y > 1.8) return false;
+    const probeTop = Math.max(prevY, pos.y) + 0.85;
+    const maxDrop = probeTop - (pos.y - 0.25);
+    if (maxDrop <= 0.05) return false;
+
+    const rayO = this._tmpA.set(pos.x, probeTop, pos.z);
+    const rayD = this._tmpB.set(0, -1, 0);
+    const hit = this._intersectOBB(rayO, rayD, b, maxDrop);
+    if (!hit || hit.normal.y <= 0.45) return false;
+
+    const surfaceY = probeTop - hit.t;
+    if (surfaceY <= pos.y + 0.85 && surfaceY >= pos.y - 0.28) {
+      pos.y = surfaceY;
+      vel.y = 0;
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -172,10 +309,20 @@ export class PhysicsWorld {
       }
     }
 
-    // 各AABBブロック
+    // 各AABB / OBBブロック
     for (let i = 0; i < this.solids.length; i++) {
       const b = this.solids[i];
       if (b.destroyed) continue;
+
+      if (b.isOBB) {
+        const obbHit = this._intersectOBB(origin, dir, b, bestT);
+        if (obbHit && obbHit.t < bestT) {
+          bestT = obbHit.t;
+          bestSolid = b;
+          hitNormal.copy(obbHit.normal);
+        }
+        continue;
+      }
 
       const t = this._intersectBox(origin, dir, b, bestT);
       if (t !== null && t < bestT) {
@@ -246,6 +393,37 @@ export class PhysicsWorld {
     }
 
     return tmin >= 0 ? tmin : null;
+  }
+
+  /**
+   * レイとOBB（任意回転・傾斜ボックス）の交差距離とワールド法線を返す。
+   */
+  _intersectOBB(origin, dir, b, maxT) {
+    const localO = this._tmpC.copy(origin).sub(b.center).applyQuaternion(b.invQuat);
+    const localD = this._tmpD.copy(dir).applyQuaternion(b.invQuat);
+    const localBox = {
+      minX: -b.halfExtents.x,
+      maxX: b.halfExtents.x,
+      minY: -b.halfExtents.y,
+      maxY: b.halfExtents.y,
+      minZ: -b.halfExtents.z,
+      maxZ: b.halfExtents.z,
+    };
+    const t = this._intersectBox(localO, localD, localBox, maxT);
+    if (t === null) return null;
+
+    const hx = localO.x + localD.x * t;
+    const hy = localO.y + localD.y * t;
+    const hz = localO.z + localD.z * t;
+    const dx = Math.abs(Math.abs(hx) - b.halfExtents.x);
+    const dy = Math.abs(Math.abs(hy) - b.halfExtents.y);
+    const dz = Math.abs(Math.abs(hz) - b.halfExtents.z);
+    const normal = new THREE.Vector3();
+    if (dx <= dy && dx <= dz) normal.set(hx >= 0 ? 1 : -1, 0, 0);
+    else if (dy <= dx && dy <= dz) normal.set(0, hy >= 0 ? 1 : -1, 0);
+    else normal.set(0, 0, hz >= 0 ? 1 : -1);
+    normal.applyQuaternion(b.quat).normalize();
+    return { t, normal };
   }
 
   /**
