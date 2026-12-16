@@ -22,7 +22,7 @@ export class RadarUI {
     if (!player) return;
 
     this.sweepAngle = (this.sweepAngle + dt * 2.1) % (Math.PI * 2);
-    this.elStealthBadge.classList.toggle('hidden', !(player.bagwormActive || player.chameleonActive));
+    this.elStealthBadge.classList.toggle('hidden', !player.bagwormActive);
 
     const ctx = this.ctx;
     const w = this.size;
@@ -130,7 +130,8 @@ export class RadarUI {
       const isAlly = f.team === player.team;
 
       if (!isAlly) {
-        if (f.bagwormActive || f.chameleonActive) continue;
+        // 原作準拠：バッグワームのみレーダー隠蔽。カメレオンは視覚迷彩のためレーダーには映る！
+        if (f.bagwormActive) continue;
         if (!physics.hasLineOfSight(playerEye, f.getCenterPosition())) continue;
         enemyDetected = true;
       }

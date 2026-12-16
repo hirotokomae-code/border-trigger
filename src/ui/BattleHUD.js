@@ -376,8 +376,8 @@ export class BattleHUD {
     }
     if (id === 'chameleon') {
       return player.chameleonActive
-        ? '光学迷彩 稼働中（別トリガー押下で自動解除 / 8.0ENG/s）'
-        : '押下で完全透明化（片手単独OK / 8.0ENG/s）';
+        ? '光学迷彩 稼働中（目視透明・レーダーは映る / 8.0ENG/s）'
+        : '押下で目視透明化（レーダーには映る / 8.0ENG/s）';
     }
     if (id === 'escudo') {
       return cd > 0.05
