@@ -68,7 +68,7 @@ export class Fighter {
     this.activeSubSlot = this._findFirstNonEmpty(this.loadout.sub);
     this.switchLockTimer = 0;
 
-    // トリガーモード（シールド広範囲⇔集中 / シューター / バイパー3軌道 / スナイパー3種 / レイガスト変形）
+    // トリガーモード（シールド広範囲⇔集中 / シューター / バイパー3軌道 / スナイパー3種 / レイガスト変形 / エスクード3角度）
     this.triggerModes = {
       shield: 0,
       asteroid: 0,
@@ -79,6 +79,7 @@ export class Fighter {
       lightning: 0,
       egret: 0,
       raygust: 0,
+      escudo: 0,
     };
 
     // 手別クールダウン・チャージ状態
@@ -158,6 +159,11 @@ export class Fighter {
   getRaygustMode() {
     const def = getTriggerDef('raygust');
     return def.modes[this.triggerModes.raygust % def.modes.length];
+  }
+
+  getEscudoMode() {
+    const def = getTriggerDef('escudo');
+    return def.modes[this.triggerModes.escudo % def.modes.length];
   }
 
   getShooterMode(triggerId) {
@@ -258,6 +264,10 @@ export class Fighter {
     if (id === 'shield') {
       this.triggerModes.shield = (this.triggerModes.shield + 1) % 2;
       return `${prefix} シールド: ${this.getShieldMode().label}`;
+    }
+    if (id === 'escudo') {
+      this.triggerModes.escudo = (this.triggerModes.escudo + 1) % 3;
+      return `${prefix} エスクード: ${this.getEscudoMode().label}`;
     }
     return null;
   }
