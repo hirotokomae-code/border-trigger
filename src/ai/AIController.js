@@ -205,9 +205,9 @@ export class AIController {
       const dist = f.position.distanceTo(other.position);
       const hasLOS = physics.hasLineOfSight(eye, other.getCenterPosition());
 
-      // カメレオン起動中の敵は至近距離（5m以内）で視線が通っていない限り捕捉不可
+      // カメレオンは目視は困難だがレーダーには映るため、中近距離(28m以内)ならAIもレーダー感知可能
       if (other.chameleonActive) {
-        if (!hasLOS || dist > 5.0) continue;
+        if (dist > 28) continue;
       }
       // バッグワーム起動中の敵は、視線が通っていて前方視界内にいない限り捕捉しにくい
       if (other.bagwormActive) {
