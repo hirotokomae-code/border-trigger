@@ -629,7 +629,7 @@ export class TriggerSystem {
       if (fighter.isPlayer && this.events) {
         this.events.emit('banner', {
           text: fighter.chameleonActive
-            ? 'カメレオン：完全光学迷彩 起動（他トリガー不可 / 8.5ENG/s）'
+            ? 'カメレオン：光学迷彩 起動（目視透明・レーダーには映る / 8.0ENG/s）'
             : 'カメレオン：光学迷彩 解除',
         });
         this.events.emit('sfx', { type: 'modeToggle' });
