@@ -422,30 +422,33 @@ export class TriggerSystem {
     const reloadMult = fighter.derived.reloadMult;
 
     if (def.curved) {
-      // バイパー：短押し2連カーブ弾 / 長押し4連斉射カーブ弾
+      // バイパー：チャージで威力・弾数・消費ENG・CDは変えず、弾道の変化具合（curveStrength）だけを調整
       if (fighter.cooldowns[h.hand] > 0) {
         fighter.charging[h.hand] = false;
         fighter.chargeTime[h.hand] = 0;
         fighter.chargeProgress[h.hand] = 0;
         return;
       }
-      const maxCharge = 0.45 / reloadMult;
+      const maxCharge = 0.65 / reloadMult;
       if (h.pressed) {
         fighter.charging[h.hand] = true;
         fighter.chargeTime[h.hand] = 0;
+        fighter.chargeProgress[h.hand] = 0;
       }
       if (fighter.charging[h.hand] && h.down) {
         fighter.chargeTime[h.hand] += dt;
         fighter.chargeProgress[h.hand] = Math.min(1, fighter.chargeTime[h.hand] / maxCharge);
       }
       if (fighter.charging[h.hand] && (h.released || !h.down)) {
-        const charged = fighter.chargeProgress[h.hand] >= 0.72;
-        const count = charged ? def.baseCubes + fighter.derived.bonusCubes : 2;
+        const chargeRatio = fighter.chargeProgress[h.hand];
+        // 短押し(0.0): ゆるやかなカーブ(0.30) 〜 フルチャージ(1.0): 大回りの鋭い変化弾(2.20)
+        const curveStrength = 0.30 + chargeRatio * 1.90;
+        const count = def.fixedCubes || 2;
         fighter.charging[h.hand] = false;
         fighter.chargeTime[h.hand] = 0;
         fighter.chargeProgress[h.hand] = 0;
-        if (this._fireCubes(fighter, h.hand, def, count, aimTargetPoint, charged, true)) {
-          fighter.cooldowns[h.hand] = (charged ? def.salvoCooldown : def.rapidCooldown) / reloadMult;
+        if (this._fireCubes(fighter, h.hand, def, count, aimTargetPoint, false, true, curveStrength)) {
+          fighter.cooldowns[h.hand] = def.rapidCooldown / reloadMult;
         }
       }
       return;
@@ -909,9 +912,11 @@ export class TriggerSystem {
     }
   }
 
-  _fireCubes(fighter, hand, def, count, aimTargetPoint, isSalvo, notifyLowEnergy = false) {
+  _fireCubes(fighter, hand, def, count, aimTargetPoint, isSalvo, notifyLowEnergy = false, curveStrength = 1.0) {
     // 射撃コストはトリガーエネルギーから消費（HPには影響させない）
-    const cost = isSalvo ? (def.salvoCost ?? def.trionCost) : (def.rapidCost ?? def.trionCost);
+    const cost = def.curved
+      ? (def.rapidCost ?? def.trionCost)
+      : (isSalvo ? (def.salvoCost ?? def.trionCost) : (def.rapidCost ?? def.trionCost));
     if (!fighter.hasEnergy(cost)) {
       if (notifyLowEnergy && fighter.isPlayer && this.events) {
         this.events.emit('banner', { text: `エネルギー不足！（必要 ${cost} ENG）` });
@@ -938,11 +943,12 @@ export class TriggerSystem {
         : null;
 
     const spread = fighter.derived.spreadRad * (isSalvo ? 1.55 : 0.85);
-    const dmgPerCube =
-      def.damagePerCube *
-      fighter.derived.attackMult *
-      fighter.damageScale *
-      (def.explosive && isSalvo ? 0.62 : isSalvo ? 0.92 : 1.08);
+    const dmgPerCube = def.curved
+      ? def.damagePerCube * fighter.derived.attackMult * fighter.damageScale
+      : def.damagePerCube *
+        fighter.derived.attackMult *
+        fighter.damageScale *
+        (def.explosive && isSalvo ? 0.62 : isSalvo ? 0.92 : 1.08);
 
     if (fighter.isPlayer && this.events) {
       this.events.emit('sfx', { type: 'shoot', triggerId: def.id });
@@ -995,6 +1001,7 @@ export class TriggerSystem {
         turnRate: fighter.derived.homingTurnRate,
         curved: def.curved,
         curvePattern,
+        curveStrength,
         curveTargetPos: curveTarget,
         explosive: def.explosive,
         blastRadius: def.blastRadius,
@@ -1028,6 +1035,7 @@ export class TriggerSystem {
         turnRate: fighter.derived.homingTurnRate,
         curved: Boolean(def.curved),
         curvePattern: viperMode ? viperMode.id : 'curve_right',
+        curveStrength: def.curved ? Math.round(curveStrength * 100) / 100 : 1,
         curveTargetPos: ct,
         explosive: def.explosive,
         blastRadius: def.blastRadius,
@@ -1424,6 +1432,7 @@ export class TriggerSystem {
           turnRate: action.turnRate || 3.2,
           curved: Boolean(action.curved),
           curvePattern: action.curvePattern || 'curve_right',
+          curveStrength: typeof action.curveStrength === 'number' ? action.curveStrength : 1.0,
           curveTargetPos: curveTarget,
           explosive: Boolean(action.explosive),
           blastRadius: action.blastRadius || 0,
