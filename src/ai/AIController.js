@@ -13,7 +13,7 @@ export const AI_ARCHETYPES = {
     stats: { trion: 4, attack: 7, mobility: 6, technique: 3 },
     loadout: {
       main: ['kogetsu', 'scorpion', 'shield', 'none'],
-      sub:  ['scorpion', 'shield', 'bagworm', 'none'],
+      sub:  ['senku', 'scorpion', 'shield', 'bagworm'],
     },
   },
   shooter: {
@@ -21,7 +21,7 @@ export const AI_ARCHETYPES = {
     label: 'シューター型',
     stats: { trion: 7, attack: 5, mobility: 3, technique: 5 },
     loadout: {
-      main: ['asteroid', 'hound', 'shield', 'none'],
+      main: ['asteroid', 'viper', 'shield', 'none'],
       sub:  ['hound', 'shield', 'bagworm', 'asteroid'],
     },
   },
@@ -31,7 +31,25 @@ export const AI_ARCHETYPES = {
     stats: { trion: 5, attack: 5, mobility: 5, technique: 5 },
     loadout: {
       main: ['kogetsu', 'asteroid', 'shield', 'none'],
-      sub:  ['hound', 'shield', 'bagworm', 'none'],
+      sub:  ['lead_bullet', 'shield', 'hound', 'bagworm'],
+    },
+  },
+  sniper: {
+    role: 'sniper',
+    label: 'スナイパー型',
+    stats: { trion: 5, attack: 7, mobility: 4, technique: 4 },
+    loadout: {
+      main: ['ibis', 'egret', 'asteroid', 'shield'],
+      sub:  ['bagworm', 'shield', 'grasshopper', 'none'],
+    },
+  },
+  raygust: {
+    role: 'raygust',
+    label: 'レイガスト突撃型',
+    stats: { trion: 7, attack: 5, mobility: 4, technique: 4 },
+    loadout: {
+      main: ['raygust', 'asteroid', 'shield', 'none'],
+      sub:  ['thruster', 'shield', 'bagworm', 'none'],
     },
   },
 };
@@ -237,15 +255,88 @@ export class AIController {
     const subShield = this._findSlot('sub', (d) => d.category === TRIGGER_CATEGORIES.DEFENSE);
     const mainShield = this._findSlot('main', (d) => d.category === TRIGGER_CATEGORIES.DEFENSE);
     const subBagworm = this._findSlot('sub', (d) => d.id === 'bagworm');
+    const subLeadBullet = this._findSlot('sub', (d) => d.id === 'lead_bullet');
+    const targetBound = Boolean(this.target && this.target.leadStacks >= 2);
+    const targetShielding = Boolean(this.target && this.target.shieldActive);
 
-    // シールド防御トリガー判断（低HP・被弾中・近距離で一時的にガード）
+    // シールド防御トリガー判断（CPUレベルに応じて反応・ガード頻度が変化）
+    const shieldRate = this.difficulty.shieldRate ?? 0.016;
+    const stepRate = this.difficulty.stepRate ?? 0.024;
     if (this.shieldHoldTimer > 0) {
       this.shieldHoldTimer -= dt;
-    } else if (hasLOS && f.shieldHp > f.shieldMaxHp * 0.45 && dist < 26 && Math.random() < 0.015) {
+    } else if (hasLOS && f.shieldHp > f.shieldMaxHp * 0.45 && dist < 28 && Math.random() < shieldRate) {
       this.shieldHoldTimer = 0.75 + Math.random() * 0.65;
     }
 
     const wantGuard = this.shieldHoldTimer > 0 && f.shieldBrokenTimer <= 0 && f.shieldHp > 12;
+
+    if (this.role === 'sniper') {
+      const mainSniper = this._findSlot('main', (d) => d.category === TRIGGER_CATEGORIES.SNIPER);
+      if (dist < 13 && mainShooter >= 0) {
+        // 接近されたらアステロイド＋引き撃ちで迎撃
+        move.forward = -1.0;
+        move.right = this.strafeSign * 0.9;
+        if (Math.random() < stepRate * 1.4) move.step = true;
+        if (f.activeMainSlot !== mainShooter) trigger.pendingMainSlot = mainShooter;
+        if (wantGuard && subShield >= 0) {
+          if (f.activeSubSlot !== subShield) trigger.pendingSubSlot = subShield;
+          trigger.subDown = true;
+        }
+        if (hasLOS) this._pulseAttack('main', dt, trigger, 0.24);
+      } else {
+        // 26〜52mの狙撃レンジを維持し、スコープ覗き込み狙撃
+        if (dist < 24) {
+          move.forward = -0.85;
+          move.right = this.strafeSign * 0.6;
+        } else if (dist > 54 || !hasLOS) {
+          move.forward = 0.75;
+          move.right = this.strafeSign * 0.35;
+        } else {
+          move.forward = 0;
+          move.right = this.strafeSign * 0.45;
+        }
+        if (mainSniper >= 0 && f.activeMainSlot !== mainSniper) {
+          trigger.pendingMainSlot = mainSniper;
+        }
+        if (!hasLOS && subBagworm >= 0 && f.activeSubSlot !== subBagworm) {
+          trigger.pendingSubSlot = subBagworm;
+        } else if (wantGuard && subShield >= 0) {
+          if (f.activeSubSlot !== subShield) trigger.pendingSubSlot = subShield;
+          trigger.subDown = true;
+        }
+        // スコープを覗いて精密狙撃（腰撃ち拡散を回避）
+        if (hasLOS && !f.isScoped() && f.getActiveSniperId()) {
+          trigger.mainModeTogglePressed = true;
+        }
+        if (hasLOS && dist < 85 && f.isScoped()) {
+          this._pulseAttack('main', dt, trigger, 0.14);
+        }
+      }
+      return;
+    }
+
+    if (this.role === 'raygust') {
+      const mainRay = this._findSlot('main', (d) => d.id === 'raygust');
+      const subThruster = this._findSlot('sub', (d) => d.id === 'thruster');
+      if (mainRay >= 0 && f.activeMainSlot !== mainRay) trigger.pendingMainSlot = mainRay;
+      if (subThruster >= 0 && f.activeSubSlot !== subThruster) trigger.pendingSubSlot = subThruster;
+
+      if (dist > 4.2) {
+        move.forward = 1.0;
+        move.right = this.strafeSign * 0.35;
+        // 遠〜中距離はシールドモードで構えながらスラスター突進！
+        if (f.getRaygustMode('main').id !== 'shield') trigger.mainModeTogglePressed = true;
+        if (hasLOS) trigger.mainDown = true;
+        if (dist < 24 && Math.random() < stepRate * 1.5) move.step = true;
+      } else {
+        move.forward = 0.3;
+        move.right = this.strafeSign * 0.75;
+        // 至近距離はブレードモードへ変形して斬撃！
+        if (f.getRaygustMode('main').id !== 'blade') trigger.mainModeTogglePressed = true;
+        if (hasLOS) this._pulseAttack('main', dt, trigger, 0.18);
+      }
+      return;
+    }
 
     if (this.role === 'attacker') {
       // アタッカー型：積極的に距離を詰める
@@ -305,8 +396,8 @@ export class AIController {
         if (f.activeSubSlot !== subShield) trigger.pendingSubSlot = subShield;
         trigger.subDown = true;
         // 集中シールドを織り交ぜる
-        if (f.getShieldMode().id !== 'focused' && Math.random() < 0.08) {
-          trigger.modeTogglePressed = true;
+        if (f.getShieldMode('sub').id !== 'focused' && Math.random() < 0.08) {
+          trigger.subModeTogglePressed = true;
         }
       } else if (subShooter >= 0 && hasLOS) {
         if (f.activeSubSlot !== subShooter) trigger.pendingSubSlot = subShooter;
@@ -344,7 +435,11 @@ export class AIController {
           if (f.activeSubSlot !== subShield) trigger.pendingSubSlot = subShield;
           trigger.subDown = true;
         }
+      } else if (subLeadBullet >= 0 && hasLOS && f.energy > 30 && (!targetBound && (targetShielding || (this.target && this.target.leadStacks === 0 && dist < 30)))) {
+        // 敵がシールド展開中または未拘束なら、レッドバレット連動で足止めを狙う
+        if (f.activeSubSlot !== subLeadBullet) trigger.pendingSubSlot = subLeadBullet;
       } else if (subShooter >= 0 && hasLOS) {
+        // 敵を鉛弾で足止めできたら通常火力（ハウンド等）や近接へ切り替えてトドメ！
         if (f.activeSubSlot !== subShooter) trigger.pendingSubSlot = subShooter;
       }
       if (hasLOS && dist < 45) {
