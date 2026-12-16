@@ -201,7 +201,7 @@
               <li><kbd>W A S D</kbd> 移動 / <kbd>Space</kbd> ジャンプ / <kbd>Shift</kbd> 高速ステップ</li>
               <li><kbd>マウス</kbd> 視点操作 / <kbd>左クリック</kbd> MAIN使用 / <kbd>右クリック</kbd> SUB使用</li>
               <li><kbd>1 - 4</kbd> MAIN切替 / <kbd>Q / E</kbd>・<kbd>ホイール</kbd>・<kbd>Z X C V</kbd> SUB切替</li>
-              <li><kbd>F</kbd>・<kbd>中クリック</kbd> モード切替（集中シールド / 連射・一斉射撃）</li>
+              <li><kbd>F</kbd>・<kbd>中クリック</kbd> MAIN(右手)モード切替 / <kbd>R</kbd> SUB(左手)モード切替</li>
             </ul>
           </div>
         </div>
@@ -301,7 +301,8 @@
 
       <!-- Right Action Buttons -->
       <div class="touch-actions-cluster">
-        <button type="button" id="touch-btn-mode" class="touch-btn touch-btn-sm touch-mode">MODE<small>切替</small></button>
+        <button type="button" id="touch-btn-sub-mode" class="touch-btn touch-btn-sm touch-sub-mode">R切替<small>左手</small></button>
+        <button type="button" id="touch-btn-mode" class="touch-btn touch-btn-sm touch-mode">F切替<small>右手</small></button>
         <button type="button" id="touch-btn-jump" class="touch-btn touch-btn-sm touch-jump">JUMP<small>跳躍</small></button>
         <button type="button" id="touch-btn-step" class="touch-btn touch-btn-sm touch-step">STEP<small>回避</small></button>
         <button type="button" id="touch-btn-sub" class="touch-btn touch-btn-lg touch-sub">SUB<small>左手</small></button>
@@ -558,7 +559,8 @@
                 <li><kbd>右クリック</kbd>：<strong>SUB（左手）</strong>のトリガーを使用</li>
                 <li><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd>：MAINスロットを直接切替</li>
                 <li><kbd>Q</kbd> / <kbd>E</kbd>・<kbd>ホイール</kbd>・<kbd>Z X C V</kbd>：SUBスロットを切替</li>
-                <li><kbd>F</kbd> / <kbd>中クリック</kbd>：モード切替（集中シールド / バイパー3軌道 / 連射・斉射 / スコープ / レイガスト変形）</li>
+                <li><kbd>F</kbd> / <kbd>中クリック</kbd>：<strong>MAIN（右手）専用</strong> モード切替（連射・斉射 / バイパー3軌道 / スコープ / レイガスト変形等）</li>
+                <li><kbd>R</kbd>：<strong>SUB（左手）専用</strong> モード切替（集中シールド⇔広範囲 / 左手武器のモード切替）</li>
               </ul>
             </div>
           </div>
@@ -568,7 +570,7 @@
               <li><strong>左バーチャルスティック</strong>：360°アナログ移動</li>
               <li><strong>画面右半分をドラッグ</strong>：TPS視点カメラ＆照準操作（Pointer Lock不要）</li>
               <li><strong>MAIN / SUB ボタン</strong>：タップで攻撃・発動、<strong>長押し</strong>でチャージ斬撃・斉射・シールド展開</li>
-              <li><strong>JUMP / STEP / MODE ボタン</strong>：跳躍・回避ステップ・モード切替（F相当）</li>
+              <li><strong>JUMP / STEP / F切替 / R切替 ボタン</strong>：跳躍・回避ステップ・右手(MAIN)/左手(SUB)個別のモード切替</li>
               <li><strong>下部 MAIN / SUB スロット</strong>：使いたいトリガーを<strong>直接タップ</strong>で即切替、左上 <kbd>⏸ MENU</kbd> で設定・退出</li>
             </ul>
           </div>
@@ -643,7 +645,7 @@
           <div class="manual-trigger-grid">
             <div class="manual-card">
               <h3>シールド <span class="tag-cyan">DEFENSE</span></h3>
-              <p><kbd>F</kbd>で広角だが脆い<strong>広範囲</strong>と、狭角だが超硬い<strong>集中シールド</strong>を切替。耐久0で破壊されると<strong>3.5秒間再展開不可</strong>。</p>
+              <p>広角だが脆い<strong>広範囲</strong>と、狭角だが超硬い<strong>集中シールド</strong>を切替（MAINは<kbd>F</kbd>／SUBは<kbd>R</kbd>）。<strong>射撃しながら展開すると自動で小さく絞られ</strong>、破壊時は3.5秒間再展開不可。</p>
             </div>
             <div class="manual-card">
               <h3>エスクード <span class="tag-cyan">NEW / 耐久110・破壊可</span></h3>
