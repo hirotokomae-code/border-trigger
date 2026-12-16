@@ -783,7 +783,7 @@ export class GameEngine {
           mainDown: false, subDown: false,
           mainJustPressed: false, mainJustReleased: false,
           subJustPressed: false, subJustReleased: false,
-          jumpPressed: false, stepPressed: false, modeTogglePressed: false,
+          jumpPressed: false, stepPressed: false, mainModeTogglePressed: false, subModeTogglePressed: false,
           pendingMainSlot: null, pendingSubSlot: null, pendingSubDelta: 0,
         }
       : rawFrameInput;

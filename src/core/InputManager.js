@@ -25,7 +25,8 @@ export class InputManager {
 
     this.jumpPressed = false;
     this.stepPressed = false;
-    this.modeTogglePressed = false;
+    this.mainModeTogglePressed = false;
+    this.subModeTogglePressed = false;
     this.pendingMainSlot = null;
     this.pendingSubSlot = null;
     this.pendingSubDelta = 0;
@@ -62,8 +63,9 @@ export class InputManager {
         else if (e.code === 'KeyX') this.pendingSubSlot = 1;
         else if (e.code === 'KeyC') this.pendingSubSlot = 2;
         else if (e.code === 'KeyV') this.pendingSubSlot = 3;
-        // Sub-mode toggle (Shield wide/focused, Asteroid rapid/salvo)
-        else if (e.code === 'KeyF') this.modeTogglePressed = true;
+        // Mode toggle: F = MAIN(右手)専用 / R = SUB(左手)専用
+        else if (e.code === 'KeyF') this.mainModeTogglePressed = true;
+        else if (e.code === 'KeyR') this.subModeTogglePressed = true;
         // Pause toggle (works even when Pointer Lock is unavailable)
         else if ((e.code === 'Escape' || e.code === 'KeyP') && !this.isPointerLocked) {
           if (this.onPauseToggle) this.onPauseToggle();
@@ -94,7 +96,7 @@ export class InputManager {
         this.subJustPressed = true;
       } else if (e.button === 1) {
         e.preventDefault();
-        this.modeTogglePressed = true;
+        this.mainModeTogglePressed = true;
       }
     };
 
@@ -193,8 +195,16 @@ export class InputManager {
     if (this.enabled) this.stepPressed = true;
   }
 
+  triggerTouchMainMode() {
+    if (this.enabled) this.mainModeTogglePressed = true;
+  }
+
+  triggerTouchSubMode() {
+    if (this.enabled) this.subModeTogglePressed = true;
+  }
+
   triggerTouchModeToggle() {
-    if (this.enabled) this.modeTogglePressed = true;
+    this.triggerTouchMainMode();
   }
 
   selectMainSlot(idx) {
@@ -223,7 +233,8 @@ export class InputManager {
     this.subJustReleased = false;
     this.jumpPressed = false;
     this.stepPressed = false;
-    this.modeTogglePressed = false;
+    this.mainModeTogglePressed = false;
+    this.subModeTogglePressed = false;
     this.pendingMainSlot = null;
     this.pendingSubSlot = null;
     this.pendingSubDelta = 0;
@@ -245,7 +256,8 @@ export class InputManager {
       subJustReleased: this.subJustReleased,
       jumpPressed: this.jumpPressed,
       stepPressed: this.stepPressed,
-      modeTogglePressed: this.modeTogglePressed,
+      mainModeTogglePressed: this.mainModeTogglePressed,
+      subModeTogglePressed: this.subModeTogglePressed,
       pendingMainSlot: this.pendingMainSlot,
       pendingSubSlot: this.pendingSubSlot,
       pendingSubDelta: this.pendingSubDelta,
@@ -259,7 +271,8 @@ export class InputManager {
     this.subJustReleased = false;
     this.jumpPressed = false;
     this.stepPressed = false;
-    this.modeTogglePressed = false;
+    this.mainModeTogglePressed = false;
+    this.subModeTogglePressed = false;
     this.pendingMainSlot = null;
     this.pendingSubSlot = null;
     this.pendingSubDelta = 0;
