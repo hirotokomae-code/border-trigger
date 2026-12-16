@@ -436,6 +436,7 @@ export class CharacterModel {
     this.hitFlashTimer = 0;
     this.hitFlinchTimer = 0;
     this.senkuFlashTimer = 0;
+    this.mantisFlashTimer = 0;
     this.thrusterFxTimer = 0;
 
     // 武器の展開アニメーション進捗（0→1で「シュッ！」と伸びる）
@@ -939,6 +940,10 @@ export class CharacterModel {
     this.senkuFlashTimer = 0.36;
   }
 
+  triggerMantisExtend() {
+    this.mantisFlashTimer = 0.34;
+  }
+
   triggerThrusterFlame(duration = 0.32) {
     this.thrusterFxTimer = Math.max(this.thrusterFxTimer, duration);
   }
@@ -965,6 +970,7 @@ export class CharacterModel {
     this.bagwormMat.uniforms.uTime.value = this.shaderTime;
 
     if (this.senkuFlashTimer > 0) this.senkuFlashTimer = Math.max(0, this.senkuFlashTimer - dt);
+    if (this.mantisFlashTimer > 0) this.mantisFlashTimer = Math.max(0, this.mantisFlashTimer - dt);
     if (this.thrusterFxTimer > 0) this.thrusterFxTimer = Math.max(0, this.thrusterFxTimer - dt);
 
     this.root.position.copy(fighter.position);
@@ -1236,11 +1242,12 @@ export class CharacterModel {
       vis.kSenkuAura.material.opacity = this.senkuFlashTimer > 0 ? (this.senkuFlashTimer / 0.36) * 0.72 : 0;
     }
 
-    // 2. スコーピオン：非攻撃時は短く収納、斬撃・チャージ時に鋭く伸長！
+    // 2. スコーピオン：非攻撃時は短く収納、斬撃・チャージ時に鋭く伸長（両手マンティス時は超伸縮！）
     if (vis.scorpion.visible) {
-      const targetLen = isSwinging ? 1.38 : 0.42 + charge * 0.85;
+      const mantisBoost = this.mantisFlashTimer > 0 ? 1 + (this.mantisFlashTimer / 0.34) * 5.0 : 1.0;
+      const targetLen = (isSwinging ? 1.38 : 0.42 + charge * 0.95) * mantisBoost;
       const cur = vis.sBladePivot.scale.z;
-      vis.sBladePivot.scale.set(1, 1, (cur + (targetLen - cur) * Math.min(1, dt * 22)) * easeOut);
+      vis.sBladePivot.scale.set(1, 1, (cur + (targetLen - cur) * Math.min(1, dt * 24)) * easeOut);
     }
 
     // 3. レイガスト：ブレード(細長) ⇔ シールド(幅広盾)の連続変形 ＋ スラスターバーニア炎！

@@ -201,6 +201,10 @@ export class Fighter {
     return this.getActiveTriggerId('main') === 'raygust' || this.getActiveTriggerId('sub') === 'raygust';
   }
 
+  hasDualScorpionActive() {
+    return this.getActiveTriggerId('main') === 'scorpion' && this.getActiveTriggerId('sub') === 'scorpion';
+  }
+
   switchSlot(hand, newSlot) {
     if (!this.alive) return false;
     const clamped = ((newSlot % 4) + 4) % 4;
