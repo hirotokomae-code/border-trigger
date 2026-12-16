@@ -660,19 +660,21 @@ export class TriggerSystem {
       fighter.consumeEnergy(def.trionCost);
 
       const fwd = fighter.getForwardVector();
-      const spawnPos = fighter.position.clone().addScaledVector(fwd, 2.7);
-      this._spawnEscudoWall(fighter.id, fighter.team, spawnPos, fighter.yaw, def);
+      const escudoMode = fighter.getEscudoMode();
+      const spawnPos = fighter.position.clone().addScaledVector(fwd, escudoMode.forwardDist || 2.7);
+      this._spawnEscudoWall(fighter.id, fighter.team, spawnPos, fighter.yaw, def, escudoMode.id);
       if (this.pvpCallbacks) {
         this.pvpCallbacks.onAction({
           actorId: fighter.id,
           kind: 'escudo',
           pos: [spawnPos.x, spawnPos.y, spawnPos.z],
           yaw: fighter.yaw,
+          modeId: escudoMode.id,
         });
       }
       if (fighter.isPlayer && this.events) {
         this.events.emit('sfx', { type: 'modeToggle' });
-        this.events.emit('banner', { text: 'エスクード：物理盾ウォール展開！' });
+        this.events.emit('banner', { text: `エスクード展開：${escudoMode.label}` });
       }
       return;
     }
@@ -1045,7 +1047,7 @@ export class TriggerSystem {
     return true;
   }
 
-  _spawnEscudoWall(ownerId, team, pos, yaw, def) {
+  _spawnEscudoWall(ownerId, team, pos, yaw, def, modeId = 'vertical') {
     const maxActive = def.maxActive || 2;
     const owned = this.escudos.filter((e) => e.ownerId === ownerId && !e.solid.destroyed);
     while (owned.length >= maxActive) {
@@ -1053,14 +1055,57 @@ export class TriggerSystem {
       this._removeEscudo(oldest);
     }
 
-    // 向きに応じてX幅・Z厚みをAABBへ整合させる（壁・足場兼用）
-    const alignX = Math.abs(Math.cos(yaw)) >= Math.abs(Math.sin(yaw));
-    const w = alignX ? 3.4 : 0.65;
-    const d = alignX ? 0.65 : 3.4;
-    const h = 2.85;
-    const baseY = Math.max(0, pos.y);
+    const mode = (def.modes && def.modes.find((m) => m.id === modeId)) || (def.modes && def.modes[0]) || {
+      id: 'vertical',
+      tiltDeg: 0,
+      length: 2.85,
+      thickness: 0.56,
+    };
 
-    const meshGroup = new THREE.Group();
+    const w = 3.4;
+    const h = mode.length || 2.85;
+    const d = mode.thickness || 0.56;
+    const tiltRad = ((mode.tiltDeg || 0) * Math.PI) / 180;
+    const sink = tiltRad !== 0 ? 0.16 : 0;
+    const baseY = Math.max(0, pos.y);
+    const anchor = new THREE.Vector3(pos.x, baseY, pos.z);
+
+    // 任意の水平向き(yaw)＋垂直/斜め傾斜(tiltRad)のOBB姿勢を構築
+    const euler = new THREE.Euler(tiltRad, yaw, 0, 'YXZ');
+    const quat = new THREE.Quaternion().setFromEuler(euler);
+    const invQuat = quat.clone().invert();
+    const halfExtents = new THREE.Vector3(w * 0.5, h * 0.5, d * 0.5);
+    const center = new THREE.Vector3(0, h * 0.5 - sink, 0).applyQuaternion(quat).add(anchor);
+    const topWorld = new THREE.Vector3(0, h - sink, 0).applyQuaternion(quat).add(anchor);
+
+    // 回転OBBを包むワールドAABBを算出（広域判定・破壊時エフェクト中心に使用）
+    let minX = Infinity, maxX = -Infinity;
+    let minY = Infinity, maxY = -Infinity;
+    let minZ = Infinity, maxZ = -Infinity;
+    const corner = new THREE.Vector3();
+    for (const sx of [-1, 1]) {
+      for (const sy of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          corner.set(sx * halfExtents.x, sy * halfExtents.y, sz * halfExtents.z)
+            .applyQuaternion(quat)
+            .add(center);
+          if (corner.x < minX) minX = corner.x;
+          if (corner.x > maxX) maxX = corner.x;
+          if (corner.y < minY) minY = corner.y;
+          if (corner.y > maxY) maxY = corner.y;
+          if (corner.z < minZ) minZ = corner.z;
+          if (corner.z > maxZ) maxZ = corner.z;
+        }
+      }
+    }
+
+    const rootGroup = new THREE.Group();
+    rootGroup.position.copy(anchor);
+
+    const pivotGroup = new THREE.Group();
+    pivotGroup.quaternion.copy(quat);
+    pivotGroup.scale.set(1, 0.05, 1);
+
     const slabGeo = new THREE.BoxGeometry(w, h, d);
     const slabMat = new THREE.MeshStandardMaterial({
       color: 0x0f2d4a,
@@ -1070,6 +1115,7 @@ export class TriggerSystem {
       metalness: 0.55,
     });
     const slab = new THREE.Mesh(slabGeo, slabMat);
+    slab.position.set(0, h * 0.5 - sink, 0);
     slab.castShadow = true;
     slab.receiveShadow = true;
     const edge = new THREE.LineSegments(
@@ -1077,10 +1123,13 @@ export class TriggerSystem {
       new THREE.LineBasicMaterial({ color: 0x7ef0ff })
     );
     slab.add(edge);
+    pivotGroup.add(slab);
 
-    // エスクード頭上の3D耐久値バー（被弾で減少し0で破壊されることが一目でわかる）
+    // エスクード頭上の3D耐久値バー（斜め展開時も水平で見やすく表示）
     const hpBarGroup = new THREE.Group();
-    hpBarGroup.position.set(0, h * 0.5 + 0.28, 0);
+    hpBarGroup.position.copy(topWorld).sub(anchor);
+    hpBarGroup.position.y += 0.32;
+    hpBarGroup.rotation.y = yaw;
     const barBg = new THREE.Mesh(
       new THREE.BoxGeometry(2.26, 0.16, 0.08),
       new THREE.MeshBasicMaterial({ color: 0x050b16, transparent: true, opacity: 0.82 })
@@ -1090,35 +1139,40 @@ export class TriggerSystem {
       new THREE.MeshBasicMaterial({ color: 0x38e8ff })
     );
     hpBarGroup.add(barBg, hpBarFill);
-    meshGroup.add(slab, hpBarGroup);
+    rootGroup.add(pivotGroup, hpBarGroup);
 
-    meshGroup.position.set(pos.x, baseY + h * 0.5, pos.z);
-    meshGroup.scale.set(1, 0.05, 1);
-    this.scene.add(meshGroup);
+    this.scene.add(rootGroup);
 
     const wallHp = def.wallHp || 110;
     const solid = {
-      minX: pos.x - w / 2,
-      maxX: pos.x + w / 2,
-      minY: baseY,
-      maxY: baseY + h,
-      minZ: pos.z - d / 2,
-      maxZ: pos.z + d / 2,
+      isOBB: true,
+      center,
+      halfExtents,
+      quat,
+      invQuat,
+      minX,
+      maxX,
+      minY,
+      maxY,
+      minZ,
+      maxZ,
       color: 0x38bdf8,
       isEscudo: true,
+      escudoModeId: mode.id,
       slabMat,
       hpBarFill,
       destructibleHp: wallHp,
       maxHp: wallHp,
       destroyed: false,
-      mesh: meshGroup,
+      mesh: rootGroup,
     };
     this.physics.addSolid(solid);
     this.escudos.push({
       ownerId,
       team,
       solid,
-      mesh: meshGroup,
+      mesh: rootGroup,
+      pivot: pivotGroup,
       life: def.duration || 18,
       riseT: 0,
       baseY,
@@ -1210,8 +1264,12 @@ export class TriggerSystem {
       }
       e.riseT = Math.min(1, e.riseT + dt * 6.5);
       const scaleY = 0.05 + 0.95 * (1 - Math.pow(1 - e.riseT, 3));
-      e.mesh.scale.set(1, scaleY, 1);
-      e.mesh.position.y = e.baseY + (e.height * scaleY) * 0.5;
+      if (e.pivot) {
+        e.pivot.scale.set(1, scaleY, 1);
+      } else {
+        e.mesh.scale.set(1, scaleY, 1);
+        e.mesh.position.y = e.baseY + (e.height * scaleY) * 0.5;
+      }
       e.life -= dt;
       if (e.life <= 0) {
         this._removeEscudo(e);
@@ -1397,7 +1455,14 @@ export class TriggerSystem {
     }
 
     if (action.kind === 'escudo' && action.pos) {
-      this._spawnEscudoWall(actor.id, actor.team, new THREE.Vector3(...action.pos), action.yaw ?? actor.yaw, getTriggerDef('escudo'));
+      this._spawnEscudoWall(
+        actor.id,
+        actor.team,
+        new THREE.Vector3(...action.pos),
+        action.yaw ?? actor.yaw,
+        getTriggerDef('escudo'),
+        action.modeId || 'vertical'
+      );
       return;
     }
 
