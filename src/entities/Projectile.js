@@ -31,6 +31,9 @@ export class Projectile {
     this.turnRate = options.turnRate || 3.2;
     this.curved = Boolean(options.curved);
     this.curvePattern = options.curvePattern || 'curve_right';
+    this.curveStrength = typeof options.curveStrength === 'number'
+      ? Math.max(0.2, Math.min(2.5, options.curveStrength))
+      : 1.0;
     this.curveTargetPos = options.curveTargetPos ? options.curveTargetPos.clone() : null;
     if (this.curved) {
       const worldUp = new THREE.Vector3(0, 1, 0);
@@ -94,19 +97,21 @@ export class Projectile {
       return;
     }
 
-    // バイパー変化弾カーブ軌道（前半は外へ大きく膨らみ、後半は標的座標へ鋭く回り込む！）
+    // バイパー変化弾カーブ軌道（チャージ量に応じた curveStrength で変化度のみ伸縮・威力は一定）
     if (this.curved) {
-      if (this.age < 0.30) {
+      const s = this.curveStrength;
+      const bendDuration = 0.14 + 0.17 * s;
+      if (this.age < bendDuration) {
         const bend = new THREE.Vector3();
-        if (this.curvePattern === 'curve_left') bend.copy(this.curveRight).multiplyScalar(-3.2 * dt);
-        else if (this.curvePattern === 'arc_high') bend.copy(this.curveUp).multiplyScalar(3.4 * dt);
-        else bend.copy(this.curveRight).multiplyScalar(3.2 * dt);
+        if (this.curvePattern === 'curve_left') bend.copy(this.curveRight).multiplyScalar(-2.8 * s * dt);
+        else if (this.curvePattern === 'arc_high') bend.copy(this.curveUp).multiplyScalar(3.0 * s * dt);
+        else bend.copy(this.curveRight).multiplyScalar(2.8 * s * dt);
         this.direction.add(bend).normalize();
-      } else if (this.age < 1.45 && this.curveTargetPos) {
+      } else if (this.age < bendDuration + 1.45 && this.curveTargetPos) {
         const desired = new THREE.Vector3().subVectors(this.curveTargetPos, this.position);
         if (desired.lengthSq() > 0.25) {
           desired.normalize();
-          const maxTurn = 6.2 * dt;
+          const maxTurn = (4.2 + 2.8 * s) * dt;
           const dot = Math.max(-1, Math.min(1, this.direction.dot(desired)));
           const angle = Math.acos(dot);
           if (angle > 0.001) {
