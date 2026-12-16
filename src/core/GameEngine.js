@@ -92,6 +92,12 @@ export class GameEngine {
     this._closeCamFactor = 0;
     this._selfOpacity = 1.0;
     this._cameraShake = 0;
+    this._camSmoothPos = new THREE.Vector3();
+    this._camSmoothLook = new THREE.Vector3();
+    this._camSmoothReady = false;
+    this._fpsFrames = 0;
+    this._fpsAccum = 0;
+    this._currentFps = 60;
     this._worldClock = 0;
     this._lastTime = performance.now();
 
@@ -133,7 +139,7 @@ export class GameEngine {
     } else if (q === 'medium') {
       this.bloomEnabled = true;
       this.renderer.shadowMap.enabled = true;
-      this.renderer.setPixelRatio(Math.min(dpr, 1.5));
+      this.renderer.setPixelRatio(Math.min(dpr, 1.35));
       if (this.bloomPass) {
         this.bloomPass.strength = 0.22;
         this.bloomPass.radius = 0.28;
@@ -142,7 +148,8 @@ export class GameEngine {
     } else {
       this.bloomEnabled = true;
       this.renderer.shadowMap.enabled = true;
-      this.renderer.setPixelRatio(Math.min(dpr, 2.0));
+      // 4K/RetinaでもGPU負荷が跳ね上がらないよう PixelRatio 上限を 1.5 に適正化
+      this.renderer.setPixelRatio(Math.min(dpr, 1.5));
       if (this.bloomPass) {
         this.bloomPass.strength = 0.28;
         this.bloomPass.radius = 0.34;
@@ -417,6 +424,7 @@ export class GameEngine {
     this.triggers.clear();
     this.triggers.pvpCallbacks = null;
     this.effects.clear();
+    this._camSmoothReady = false;
     for (const f of this.fighters) {
       this.scene.remove(f.model.root);
     }
@@ -485,10 +493,24 @@ export class GameEngine {
       this.squadPoints = {};
       for (const st of this.squadTeams) this.squadPoints[st] = 0;
 
+      const cpuPreset = config.cpuPresetId || 'random';
+      const rolePool = ['attacker', 'shooter', 'allrounder', 'sniper', 'raygust'];
+      const pickCpuRole = (fallbackRole) => {
+        if (cpuPreset !== 'random' && AI_ARCHETYPES[cpuPreset]) return cpuPreset;
+        if (cpuPreset === 'random') {
+          return rolePool[Math.floor(Math.random() * rolePool.length)];
+        }
+        return fallbackRole;
+      };
+      const roleShortName = { attacker: '近接', shooter: '射手', allrounder: '万能', sniper: '狙撃', raygust: '突撃' };
+      const rB = pickCpuRole('attacker');
+      const rC = pickCpuRole('shooter');
+      const rD = pickCpuRole('allrounder');
+
       const rivalSpecs = [
-        { team: TEAMS.ENEMY,   netTeam: 'B', spawn: (mapDef.spawns.enemy || mapDef.spawns.ally)[0],  role: 'attacker',   name: '赤部隊 [近接]' },
-        { team: TEAMS.SQUAD_C, netTeam: 'C', spawn: (mapDef.spawns.squadC || mapDef.spawns.enemy)[0], role: 'shooter',    name: '橙部隊 [射手]' },
-        { team: TEAMS.SQUAD_D, netTeam: 'D', spawn: (mapDef.spawns.squadD || mapDef.spawns.enemy)[0], role: 'allrounder', name: '紫部隊 [万能]' },
+        { team: TEAMS.ENEMY,   netTeam: 'B', spawn: (mapDef.spawns.enemy || mapDef.spawns.ally)[0],  role: rB, name: `赤部隊 [${roleShortName[rB] || rB}]` },
+        { team: TEAMS.SQUAD_C, netTeam: 'C', spawn: (mapDef.spawns.squadC || mapDef.spawns.enemy)[0], role: rC, name: `橙部隊 [${roleShortName[rC] || rC}]` },
+        { team: TEAMS.SQUAD_D, netTeam: 'D', spawn: (mapDef.spawns.squadD || mapDef.spawns.enemy)[0], role: rD, name: `紫部隊 [${roleShortName[rD] || rD}]` },
       ];
       for (let i = 0; i < squadCount - 1; i++) {
         const spec = rivalSpecs[i];
@@ -535,12 +557,29 @@ export class GameEngine {
         this.aiControllers.push(new AIController(ally, arch.role, allyDiffDef));
       }
 
-      // 敵AI（1vs1時はオールラウンダー、3vs3時は3機編成）
-      const enemyOrder = modeDef.teamSize === 1 ? ['allrounder'] : ['attacker', 'shooter', 'allrounder'];
-      const enemyNames =
+      // 敵AI（選択したCPU装備プリセットを反映：ランダム時は毎回多様な戦型を配置）
+      const cpuPreset = config.cpuPresetId || 'random';
+      const rolePool = ['attacker', 'shooter', 'allrounder', 'sniper', 'raygust'];
+      let enemyOrder;
+      if (cpuPreset !== 'random' && AI_ARCHETYPES[cpuPreset]) {
+        enemyOrder = Array(modeDef.teamSize).fill(cpuPreset);
+      } else if (modeDef.teamSize === 1) {
+        enemyOrder = [rolePool[Math.floor(Math.random() * rolePool.length)]];
+      } else {
+        enemyOrder = ['attacker', 'shooter', 'sniper'];
+      }
+      const roleShortName = {
+        attacker: '近接',
+        shooter: '射手',
+        allrounder: '万能',
+        sniper: '狙撃',
+        raygust: '突撃',
+      };
+      const enemyNames = enemyOrder.map((r, idx) =>
         modeDef.teamSize === 1
-          ? [`CPU [${diffDef.id.toUpperCase()}]`]
-          : ['ENEMY-01 [近接]', 'ENEMY-02 [射手]', 'ENEMY-03 [万能]'];
+          ? `CPU [${diffDef.name.split('（')[0]} / ${roleShortName[r] || r}]`
+          : `ENEMY-0${idx + 1} [${roleShortName[r] || r}]`
+      );
 
       for (let i = 0; i < modeDef.teamSize; i++) {
         const arch = AI_ARCHETYPES[enemyOrder[i]];
@@ -746,9 +785,23 @@ export class GameEngine {
   _loop() {
     requestAnimationFrame(() => this._loop());
     const now = performance.now();
-    const dt = Math.min(0.05, (now - this._lastTime) / 1000);
+    const rawDt = Math.max(0.001, (now - this._lastTime) / 1000);
+    const dt = Math.min(0.05, rawDt);
     this._lastTime = now;
     this._worldClock += dt;
+
+    // 軽量FPSカウンター（0.35秒ごとに移動平均を更新）
+    this._fpsFrames++;
+    this._fpsAccum += rawDt;
+    if (this._fpsAccum >= 0.35) {
+      this._currentFps = Math.round(this._fpsFrames / this._fpsAccum);
+      this._fpsFrames = 0;
+      this._fpsAccum = 0;
+      if (this.hud && this.hud.updatePerfStats) {
+        const ping = this.isPvP && this.net ? this.net.pingMs : null;
+        this.hud.updatePerfStats(this._currentFps, ping);
+      }
+    }
 
     if (this.mapGroup && this.mapGroup.userData.update) {
       this.mapGroup.userData.update(dt, this._worldClock);
@@ -796,28 +849,29 @@ export class GameEngine {
         Math.min(1.08, this.player.pitch - frameInput.mouseDY * this.mouseSensitivity * sensMult)
       );
 
-      const prevStepCd = this.player.stepCooldownTimer;
+      // Shift入力：鉛弾拘束中は22ENGパージ → レイガスト＋スラスター連動突進 → グラスホッパー水平ステップ（通常Shiftステップは廃止）
+      const purgedLead = frameInput.stepPressed && this.player.leadStacks > 0
+        ? this.player.tryPurgeLeadWeights(this.effects, this.events)
+        : false;
+      const thrusterStepUsed = !purgedLead && frameInput.stepPressed
+        ? this.triggers.tryTriggerLinkedThruster(this.player, frameInput)
+        : false;
+      const ghStepUsed = !purgedLead && !thrusterStepUsed && frameInput.stepPressed
+        ? this.triggers.tryTriggerGrasshopperStep(this.player, frameInput)
+        : false;
       this.player.updateMovement(
         dt,
         {
           forward: frameInput.forward,
           right: frameInput.right,
           jump: frameInput.jumpPressed,
-          step: frameInput.stepPressed,
+          step: false,
         },
         this.physics,
         this.effects
       );
-      if (this.player.stepCooldownTimer > prevStepCd) {
+      if (ghStepUsed && this.sound) {
         this.sound.playStep();
-        if (this.isPvP && this.net) {
-          const cp = this.player.getCenterPosition();
-          this.net.sendAction({
-            actorId: this.player.id,
-            kind: 'step',
-            pos: [cp.x, cp.y, cp.z],
-          });
-        }
       }
 
       // カメラを最新プレイヤー座標へ同期し、画面中央クロスヘアの照準ワールド座標を計算
@@ -852,7 +906,18 @@ export class GameEngine {
     for (const ai of this.aiControllers) {
       if (!ai.fighter.alive) continue;
       const decision = ai.update(dt, this.fighters, this.physics);
-      ai.fighter.updateMovement(dt, decision.move, this.physics, this.effects);
+      const aiThrusterUsed = decision.move.step
+        ? this.triggers.tryTriggerLinkedThruster(ai.fighter, decision.move)
+        : false;
+      if (!aiThrusterUsed && decision.move.step) {
+        this.triggers.tryTriggerGrasshopperStep(ai.fighter, decision.move);
+      }
+      ai.fighter.updateMovement(
+        dt,
+        { ...decision.move, step: false },
+        this.physics,
+        this.effects
+      );
       this.triggers.updateFighterTriggers(ai.fighter, decision.trigger, dt, this.fighters, decision.aimPoint);
     }
 
@@ -976,14 +1041,15 @@ export class GameEngine {
   }
 
   /**
-   * 肩越し背面TPSカメラ（壁裏めり込み防止＋近距離カメラ引き＋自キャラ半透明化＋スコープ倍率対応）
+   * 肩越し背面TPSカメラ（フレームレート非依存の指数ダンピング補間＋壁裏回避＋近距離引き＋スコープ倍率）
    */
   _updateTPSCamera(fighter, dt = 0.016) {
+    const damp = (speed) => 1 - Math.exp(-speed * dt);
     const scoped = fighter.isScoped();
     const speedBoost = fighter.stepTimer > 0 || (!fighter.grounded && fighter.velocity.y > 6);
     const targetFov = scoped ? fighter.getScopeFov() : speedBoost ? 71 : 64;
-    if (Math.abs(this.camera.fov - targetFov) > 0.1) {
-      this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 11);
+    if (Math.abs(this.camera.fov - targetFov) > 0.08) {
+      this.camera.fov += (targetFov - this.camera.fov) * damp(12);
       this.camera.updateProjectionMatrix();
     }
 
@@ -996,7 +1062,7 @@ export class GameEngine {
     }
 
     const targetCloseFactor = scoped ? 0 : Math.max(0, Math.min(1, (7.2 - nearestEnemyDist) / 5.0));
-    this._closeCamFactor += (targetCloseFactor - this._closeCamFactor) * Math.min(1, dt * 7);
+    this._closeCamFactor += (targetCloseFactor - this._closeCamFactor) * damp(8);
 
     const pivotY = 1.68 + this._closeCamFactor * 0.36;
     const shoulderOffset = scoped ? 0.32 : 0.76 + this._closeCamFactor * 0.24;
@@ -1017,8 +1083,22 @@ export class GameEngine {
     const hit = this.physics.raycast(shoulderTarget, backDir, idealDist);
     const actualDist = hit ? Math.max(0.65, hit.distance - 0.25) : idealDist;
 
-    this.camera.position.copy(shoulderTarget).addScaledVector(backDir, actualDist);
-    this.camera.position.y = Math.max(0.45, this.camera.position.y);
+    const desiredPos = shoulderTarget.clone().addScaledVector(backDir, actualDist);
+    desiredPos.y = Math.max(0.45, desiredPos.y);
+    const desiredLook = shoulderTarget.clone().addScaledVector(fighter.getAimDirection(), 42);
+
+    // 指数ダンピングによる滑らか追従（試合開始直後や壁衝突時は即追従してめり込み防止）
+    if (!this._camSmoothReady || desiredPos.distanceToSquared(this._camSmoothPos) > 36) {
+      this._camSmoothPos.copy(desiredPos);
+      this._camSmoothLook.copy(desiredLook);
+      this._camSmoothReady = true;
+    } else {
+      const posSpeed = hit ? 38 : scoped ? 28 : 22;
+      this._camSmoothPos.lerp(desiredPos, damp(posSpeed));
+      this._camSmoothLook.lerp(desiredLook, damp(28));
+    }
+
+    this.camera.position.copy(this._camSmoothPos);
 
     // 爆発・狙撃・被弾時の軽快なタクティカルカメラシェイク
     if (this._cameraShake > 0.002) {
@@ -1027,8 +1107,7 @@ export class GameEngine {
       this._cameraShake = Math.max(0, this._cameraShake - dt * 1.15);
     }
 
-    const lookPoint = shoulderTarget.clone().addScaledVector(fighter.getAimDirection(), 42);
-    this.camera.lookAt(lookPoint);
+    this.camera.lookAt(this._camSmoothLook);
 
     // 近距離戦（敵が6m以内）や壁際でカメラが近づいたときに自キャラを半透明化して照準を見やすくする
     let targetOpacity = 1.0;
@@ -1039,7 +1118,7 @@ export class GameEngine {
       const enemyAlpha = nearestEnemyDist < 5.8 ? 0.34 + Math.max(0, (nearestEnemyDist - 1.8) / 4.0) * 0.56 : 1.0;
       targetOpacity = Math.min(distAlpha, enemyAlpha);
     }
-    this._selfOpacity += (targetOpacity - this._selfOpacity) * Math.min(1, dt * 10);
+    this._selfOpacity += (targetOpacity - this._selfOpacity) * damp(11);
     fighter.model.setSelfOpacity(this._selfOpacity);
   }
 
@@ -1058,8 +1137,18 @@ export class GameEngine {
       return rawPoint;
     }
 
+    // スナイパー（アイビス・ライトニング・イーグレット）の仕様：
+    // 腰撃ち（非スコープ）時はエイムアシストを完全無効化。スコープ覗き込み（ADS）時のみ微弱アシスト有効。
+    const activeSniper = this.player.getActiveSniperId ? this.player.getActiveSniperId() : null;
+    const isScoped = this.player.isScoped();
+    if (activeSniper && !isScoped) {
+      return rawPoint;
+    }
+
     const playerEye = this.player.getEyePosition();
-    const maxAngleRad = (8.5 * Math.PI) / 180;
+    const maxAngleRad = ((activeSniper ? 2.6 : 8.5) * Math.PI) / 180;
+    const maxAssistDist = activeSniper ? 105 : 62;
+    const pullStrength = activeSniper ? 0.36 : 0.78;
     const minCos = Math.cos(maxAngleRad);
 
     let bestTarget = null;
@@ -1071,7 +1160,7 @@ export class GameEngine {
       const center = f.getCenterPosition();
       const toEnemyFromCam = new THREE.Vector3().subVectors(center, origin);
       const dist = toEnemyFromCam.length();
-      if (dist > 62 || dist < 1.0) continue;
+      if (dist > maxAssistDist || dist < 1.0) continue;
 
       const dot = dir.dot(toEnemyFromCam.divideScalar(dist));
       if (dot > bestDot && this.physics.hasLineOfSight(playerEye, center)) {
@@ -1083,10 +1172,10 @@ export class GameEngine {
 
     if (bestTarget && bestCenter) {
       this.aimAssistActive = true;
-      // 敵の移動方向へわずかに先読みしつつ、78%の強さで自然に吸い付かせる
-      const leadPos = bestCenter.clone().addScaledVector(bestTarget.velocity, 0.08);
+      // 敵の移動方向へわずかに先読みしつつ吸い付かせる（スナイパーADS時は微弱補正のみ）
+      const leadPos = bestCenter.clone().addScaledVector(bestTarget.velocity, activeSniper ? 0.03 : 0.08);
       const rawAtEnemyDist = origin.clone().addScaledVector(dir, origin.distanceTo(bestCenter));
-      return rawAtEnemyDist.lerp(leadPos, 0.78);
+      return rawAtEnemyDist.lerp(leadPos, pullStrength);
     }
 
     return rawPoint;
