@@ -1171,12 +1171,15 @@ export class CharacterModel {
     this._syncHandVisual(this.mainVisual, mainTrig, fighter.chargeProgress.main, dt, this._deployAnim.main, this.mainSwingTimer > 0, fighter.shieldActive && fighter.shieldHand === 'main');
     this._syncHandVisual(this.subVisual, subTrig, fighter.chargeProgress.sub, dt, this._deployAnim.sub, this.subSwingTimer > 0, fighter.shieldActive && fighter.shieldHand === 'sub');
 
-    // 大型シールド展開ビジュアル
+    // 大型シールド展開ビジュアル（射撃併用時はシールドを小さく絞る！）
+    const compactFire = fighter.isShieldCompact ? fighter.isShieldCompact() : false;
     if (fighter.shieldActive && fighter.shieldSource === 'raygust') {
       this.shieldMesh.visible = false;
       this.raygustShieldMesh.visible = true;
       const pulse = 1 + Math.sin(this.shaderTime * 16) * 0.015;
-      this.raygustShieldMesh.scale.setScalar(pulse);
+      const targetScale = (compactFire ? 0.62 : 1.0) * pulse;
+      const nextS = this.raygustShieldMesh.scale.x + (targetScale - this.raygustShieldMesh.scale.x) * Math.min(1, dt * 16);
+      this.raygustShieldMesh.scale.setScalar(nextS);
       const st = this.raygustShieldMesh.userData.thruster;
       if (st) {
         st.visible = this.thrusterFxTimer > 0;
@@ -1188,11 +1191,14 @@ export class CharacterModel {
       this.raygustShieldMesh.visible = false;
       this.shieldMesh.visible = true;
       const focused = fighter.getShieldMode().id === 'focused';
-      const targetSx = focused ? 0.56 : 1.04;
-      const targetSy = focused ? 0.60 : 1.02;
+      const baseSx = focused ? 0.56 : 1.04;
+      const baseSy = focused ? 0.60 : 1.02;
+      const fireScale = compactFire ? (focused ? 0.74 : 0.54) : 1.0;
+      const targetSx = baseSx * fireScale;
+      const targetSy = baseSy * fireScale;
       this.shieldMesh.scale.x += (targetSx - this.shieldMesh.scale.x) * Math.min(1, dt * 16);
       this.shieldMesh.scale.y += (targetSy - this.shieldMesh.scale.y) * Math.min(1, dt * 16);
-      this.shieldMat.uniforms.uOpacity.value = focused ? 0.78 : 0.56;
+      this.shieldMat.uniforms.uOpacity.value = focused || compactFire ? 0.78 : 0.56;
       this.shieldMat.uniforms.uColor.value.setHex(focused ? 0x10e870 : 0x1dd684);
     } else {
       this.shieldMesh.visible = false;

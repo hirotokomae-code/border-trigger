@@ -92,6 +92,7 @@ export class Fighter {
     this.shieldActive = false;
     this.shieldHand = null;
     this.shieldSource = 'shield'; // 'shield' | 'raygust'
+    this.shieldShootTimer = 0; // シールド展開中に射撃した際の縮小タイマー
     this.bagwormActive = false;
     this.chameleonActive = false;
     this.wireSpeedMult = 1.0;
@@ -218,48 +219,45 @@ export class Fighter {
     return this.switchSlot(hand, current + delta);
   }
 
-  toggleMode() {
-    // シールドを展開中なら、展開中の防御トリガー（レイガスト⇔通常シールド）を最優先で切替
-    if (this.shieldActive) {
-      if (this.shieldSource === 'raygust') {
-        this.triggerModes.raygust = (this.triggerModes.raygust + 1) % 2;
-        return `レイガスト: ${this.getRaygustMode().label}`;
-      }
-      this.triggerModes.shield = (this.triggerModes.shield + 1) % 2;
-      return `シールド: ${this.getShieldMode().label}`;
-    }
+  notifyRangedFire() {
+    this.shieldShootTimer = 0.55;
+  }
 
-    // それ以外は MAIN → SUB の順でモード対応トリガーを切替
-    const order = [this.getActiveTriggerId('main'), this.getActiveTriggerId('sub')];
-    for (const id of order) {
-      if (id === 'raygust') {
-        this.triggerModes.raygust = (this.triggerModes.raygust + 1) % 2;
-        return `レイガスト: ${this.getRaygustMode().label}`;
-      }
-      if (id === 'ibis' || id === 'lightning' || id === 'egret') {
-        this.triggerModes[id] = (this.triggerModes[id] + 1) % 2;
-        return `${getTriggerDef(id).name}: ${this.getShooterMode(id).label}`;
-      }
-      if (id === 'viper') {
-        this.triggerModes.viper = (this.triggerModes.viper + 1) % 3;
-        return `バイパー: ${this.getShooterMode('viper').label}`;
-      }
-      if (id === 'meteora') {
-        this.triggerModes.meteora = (this.triggerModes.meteora + 1) % 2;
-        return `メテオラ: ${this.getShooterMode('meteora').label}`;
-      }
-      if (id === 'asteroid') {
-        this.triggerModes.asteroid = (this.triggerModes.asteroid + 1) % 2;
-        return `アステロイド: ${this.getShooterMode('asteroid').label}`;
-      }
-      if (id === 'hound') {
-        this.triggerModes.hound = (this.triggerModes.hound + 1) % 2;
-        return `ハウンド: ${this.getShooterMode('hound').label}`;
-      }
-      if (id === 'shield') {
-        this.triggerModes.shield = (this.triggerModes.shield + 1) % 2;
-        return `シールド: ${this.getShieldMode().label}`;
-      }
+  isShieldCompact() {
+    return Boolean(this.shieldActive && this.shieldShootTimer > 0);
+  }
+
+  toggleMode(hand = 'main') {
+    const id = this.getActiveTriggerId(hand);
+    const prefix = hand === 'main' ? 'MAIN(右手)' : 'SUB(左手)';
+
+    if (id === 'raygust') {
+      this.triggerModes.raygust = (this.triggerModes.raygust + 1) % 2;
+      return `${prefix} レイガスト: ${this.getRaygustMode().label}`;
+    }
+    if (id === 'ibis' || id === 'lightning' || id === 'egret') {
+      this.triggerModes[id] = (this.triggerModes[id] + 1) % 2;
+      return `${prefix} ${getTriggerDef(id).name}: ${this.getShooterMode(id).label}`;
+    }
+    if (id === 'viper') {
+      this.triggerModes.viper = (this.triggerModes.viper + 1) % 3;
+      return `${prefix} バイパー: ${this.getShooterMode('viper').label}`;
+    }
+    if (id === 'meteora') {
+      this.triggerModes.meteora = (this.triggerModes.meteora + 1) % 2;
+      return `${prefix} メテオラ: ${this.getShooterMode('meteora').label}`;
+    }
+    if (id === 'asteroid') {
+      this.triggerModes.asteroid = (this.triggerModes.asteroid + 1) % 2;
+      return `${prefix} アステロイド: ${this.getShooterMode('asteroid').label}`;
+    }
+    if (id === 'hound') {
+      this.triggerModes.hound = (this.triggerModes.hound + 1) % 2;
+      return `${prefix} ハウンド: ${this.getShooterMode('hound').label}`;
+    }
+    if (id === 'shield') {
+      this.triggerModes.shield = (this.triggerModes.shield + 1) % 2;
+      return `${prefix} シールド: ${this.getShieldMode().label}`;
     }
     return null;
   }
@@ -332,6 +330,7 @@ export class Fighter {
     this.switchLockTimer = Math.max(0, this.switchLockTimer - dt);
     this.stepCooldownTimer = Math.max(0, this.stepCooldownTimer - dt);
     this.shieldBrokenTimer = Math.max(0, this.shieldBrokenTimer - dt);
+    this.shieldShootTimer = Math.max(0, this.shieldShootTimer - dt);
     this.energyRegenDelayTimer = Math.max(0, this.energyRegenDelayTimer - dt);
 
     // グラスホッパーのスタック回復
@@ -505,6 +504,7 @@ export class Fighter {
       ms: this.activeMainSlot,
       ss: this.activeSubSlot,
       sh: this.shieldActive ? 1 : 0,
+      shC: this.isShieldCompact() ? 1 : 0,
       shH: this.shieldHand || '',
       shS: this.shieldSource || 'shield',
       shM: this.triggerModes.shield || 0,
@@ -541,6 +541,7 @@ export class Fighter {
     if (typeof s.ms === 'number') this.activeMainSlot = s.ms;
     if (typeof s.ss === 'number') this.activeSubSlot = s.ss;
     this.shieldActive = Boolean(s.sh);
+    this.shieldShootTimer = s.shC ? 0.35 : 0;
     this.shieldHand = s.shH || null;
     this.shieldSource = s.shS || 'shield';
     if (typeof s.shM === 'number') this.triggerModes.shield = s.shM;
@@ -620,7 +621,8 @@ export class Fighter {
         const dot = fwd.dot(toAttack);
         const isRaygust = this.shieldSource === 'raygust';
         const mode = isRaygust ? this.getRaygustMode() : this.getShieldMode();
-        const blockAngle = mode.blockAngleDeg || 155;
+        let blockAngle = mode.blockAngleDeg || 155;
+        if (this.isShieldCompact()) blockAngle = Math.min(blockAngle, 108);
         const dmgMult = mode.damageMult || 0.45;
         const minDot = Math.cos(((blockAngle * 0.5) * Math.PI) / 180);
 
@@ -660,7 +662,8 @@ export class Fighter {
         const dot = fwd.dot(toAttack);
         const isRaygust = this.shieldSource === 'raygust';
         const mode = isRaygust ? this.getRaygustMode() : this.getShieldMode();
-        const blockAngle = mode.blockAngleDeg || 155;
+        let blockAngle = mode.blockAngleDeg || 155;
+        if (this.isShieldCompact()) blockAngle = Math.min(blockAngle, 108);
         const dmgMult = mode.damageMult || 0.45;
         const minDot = Math.cos(((blockAngle * 0.5) * Math.PI) / 180);
 
