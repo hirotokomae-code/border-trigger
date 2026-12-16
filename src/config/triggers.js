@@ -358,8 +358,13 @@ export const TRIGGERS = {
     wallHp: 110,
     duration: 18,
     maxActive: 2,
-    description: '前方地面から物理盾ウォール（耐久110・最大2枚・片手単独OK）を召喚。頭上の耐久バーが減り0になると粉砕される。遮蔽・足場兼用。',
-    tags: ['耐久110(破壊可能)', '足場・遮蔽兼用', '消費16ENG/CD4.2s'],
+    modes: [
+      { id: 'vertical', label: '垂直ウォール (90°)', tiltDeg: 0, forwardDist: 2.7, length: 2.85, thickness: 0.56 },
+      { id: 'ramp', label: '斜めスロープ (42°上り坂)', tiltDeg: -42, forwardDist: 1.9, length: 3.55, thickness: 0.48 },
+      { id: 'canopy', label: '斜めカバー (42°頭上盾)', tiltDeg: 42, forwardDist: 3.0, length: 3.35, thickness: 0.48 },
+    ],
+    description: '前方地面から物理盾（耐久110・最大2枚・片手単独OK）を召喚。F/Rで「垂直ウォール」「斜めスロープ（駆け上がれる！）」「斜めカバー（頭上防御）」の3角度を切替可能。',
+    tags: ['垂直/斜め3角度切替', '耐久110(破壊可能)', 'スロープ・遮蔽兼用'],
   },
 
   spider: {
