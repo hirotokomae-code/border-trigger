@@ -60,9 +60,9 @@ export const RECOMMENDED_BUILDS = [
   {
     id: 'stealth_scorpion',
     name: '変幻スコーピオン',
-    badge: '超高速奇襲',
+    badge: 'マンティス＋奇襲',
     color: 'emerald',
-    desc: '両手スコーピオン＋グラスホッパー＋バッグワーム！レーダーから消えて立体機動で死角から斬り刻む忍者型。',
+    desc: '両手スコーピオンで長押し9.5m伸縮刃「マンティス」が発動可能！グラスホッパー＆バッグワームで死角から斬り刻む高機動アタッカー。',
     stats: { trion: 4, attack: 5, mobility: 8, technique: 3 },
     loadout: {
       main: ['scorpion', 'grasshopper', 'shield', 'none'],
