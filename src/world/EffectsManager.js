@@ -146,6 +146,98 @@ export class EffectsManager {
     }
   }
 
+  /**
+   * 両手スコーピオン連結「マンティス」のしなる超伸縮エメラルド結晶鞭＆広範囲斬撃演出
+   */
+  spawnMantisWhip(origin, yaw, pitch, range = 9.5, arcDeg = 108, swingSign = 1) {
+    this.spawnDynamicLight(origin, 0x22ff99, 26, 20, 0.26);
+
+    const fwd = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+    const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+    const rad = (arcDeg * Math.PI) / 180;
+
+    // 1. 広範囲エメラルド鎌アーク（外殻＋白熱コア）
+    const outerGeo = new THREE.RingGeometry(range * 0.28, range * 1.04, 30, 1, Math.PI * 0.5 - rad * 0.5, rad);
+    const outerMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0x22ff99).multiplyScalar(1.48),
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const outerMesh = new THREE.Mesh(outerGeo, outerMat);
+    outerMesh.position.copy(origin);
+    outerMesh.rotation.order = 'YXZ';
+    outerMesh.rotation.y = yaw;
+    outerMesh.rotation.x = -Math.PI / 2 + pitch * 0.35;
+    outerMesh.rotation.z = swingSign * 0.16;
+    this.scene.add(outerMesh);
+
+    this.items.push({
+      mesh: outerMesh,
+      age: 0,
+      life: 0.42,
+      disposeGeo: true,
+      update: (it, _dt, t) => {
+        it.mesh.scale.setScalar(0.86 + t * 0.32);
+        it.mesh.material.opacity = (1 - t) * 0.84;
+      },
+    });
+
+    // 2. しなって回り込むS字状の結晶鞭ブレード（マンティス特有の柔軟連結刃）
+    const pts = [];
+    const segs = 12;
+    for (let i = 0; i <= segs; i++) {
+      const u = i / segs;
+      const dist = 0.55 + u * (range * 0.98);
+      // 根元から外へ膨らみ、先端が鎌のように内側へ鋭くフックする曲線
+      const curveLat = Math.sin(u * Math.PI * 1.35) * range * 0.22 * swingSign;
+      const curveY = Math.sin(u * Math.PI) * 0.35 + u * Math.sin(pitch) * range * 0.45;
+      const p = origin
+        .clone()
+        .addScaledVector(fwd, dist)
+        .addScaledVector(right, curveLat);
+      p.y += curveY;
+      pts.push(p);
+    }
+    const curve = new THREE.CatmullRomCurve3(pts);
+    const whipGeo = new THREE.TubeGeometry(curve, 24, 0.11, 6, false);
+    const whipMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0xa7ffdf).multiplyScalar(1.55),
+      transparent: true,
+      opacity: 0.94,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const whipMesh = new THREE.Mesh(whipGeo, whipMat);
+    this.scene.add(whipMesh);
+
+    this.items.push({
+      mesh: whipMesh,
+      age: 0,
+      life: 0.34,
+      disposeGeo: true,
+      update: (it, _dt, t) => {
+        it.mesh.material.opacity = (1 - t) * 0.96;
+      },
+    });
+
+    // 3. 鞭の軌跡に沿って飛び散る結晶パーティクル
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 15 - 0.5) * rad;
+      const r = range * (0.45 + Math.random() * 0.55);
+      const p = origin
+        .clone()
+        .addScaledVector(fwd, Math.cos(a) * r)
+        .addScaledVector(right, Math.sin(a) * r);
+      p.y += (Math.random() - 0.5) * 0.55;
+      this._spawnSingleMote(p, i % 2 === 0 ? 0x22ff99 : 0xc8ffea, 0.34 + Math.random() * 0.18, 0.85);
+    }
+  }
+
   _spawnSingleMote(pos, color, life = 0.35, scale = 0.7) {
     const mat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(color).multiplyScalar(1.8),
