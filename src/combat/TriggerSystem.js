@@ -54,8 +54,15 @@ export class TriggerSystem {
     if (switched && fighter.isPlayer && this.events) {
       this.events.emit('sfx', { type: 'slotSwitch' });
     }
-    if (input.modeTogglePressed) {
-      const msg = fighter.toggleMode();
+    if (input.mainModeTogglePressed) {
+      const msg = fighter.toggleMode('main');
+      if (msg && fighter.isPlayer) {
+        this.events.emit('banner', { text: msg });
+        this.events.emit('sfx', { type: 'modeToggle' });
+      }
+    }
+    if (input.subModeTogglePressed || input.modeTogglePressed) {
+      const msg = fighter.toggleMode('sub');
       if (msg && fighter.isPlayer) {
         this.events.emit('banner', { text: msg });
         this.events.emit('sfx', { type: 'modeToggle' });
@@ -509,6 +516,7 @@ export class TriggerSystem {
     const reloadMult = fighter.derived.reloadMult;
     fighter.cooldowns[h.hand] = def.cooldown / reloadMult;
     fighter.consumeEnergy(def.trionCost);
+    fighter.notifyRangedFire();
     fighter.model.triggerRecoil(h.hand);
 
     const sideSign = h.hand === 'main' ? 1 : -1;
@@ -911,6 +919,7 @@ export class TriggerSystem {
       return false;
     }
     fighter.consumeEnergy(cost);
+    fighter.notifyRangedFire();
 
     const sideSign = hand === 'main' ? 1 : -1;
     const right = new THREE.Vector3(Math.cos(fighter.yaw), 0, -Math.sin(fighter.yaw));
