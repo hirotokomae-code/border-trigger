@@ -265,12 +265,36 @@ export class PhysicsWorld {
    */
   damageSolid(solid, amount, scene, effects) {
     if (!solid || solid.destroyed || !solid.destructibleHp) return false;
-    solid.destructibleHp -= amount;
+    solid.destructibleHp = Math.max(0, solid.destructibleHp - amount);
+    const ratio = Math.max(0, solid.destructibleHp / Math.max(1, solid.maxHp));
 
-    if (solid.mesh && solid.mesh.material) {
-      const ratio = Math.max(0, solid.destructibleHp / solid.maxHp);
-      solid.mesh.material.emissive.setHex(0xff7b29);
-      solid.mesh.material.emissiveIntensity = 0.25 + (1 - ratio) * 0.55;
+    // エスクードまたは通常破壊可能壁のダメージ発光・色変化
+    const targetMat = solid.slabMat || (solid.mesh && solid.mesh.material);
+    if (targetMat && targetMat.emissive) {
+      if (solid.isEscudo) {
+        if (ratio <= 0.32) {
+          targetMat.emissive.setHex(0xff3b5c);
+          targetMat.emissiveIntensity = 0.9;
+        } else if (ratio <= 0.65) {
+          targetMat.emissive.setHex(0xf59e0b);
+          targetMat.emissiveIntensity = 0.7;
+        } else {
+          targetMat.emissive.setHex(0x38bdf8);
+          targetMat.emissiveIntensity = 0.65;
+        }
+      } else {
+        targetMat.emissive.setHex(0xff7b29);
+        targetMat.emissiveIntensity = 0.25 + (1 - ratio) * 0.55;
+      }
+    }
+
+    // エスクード頭上3D耐久バーの更新
+    if (solid.hpBarFill) {
+      solid.hpBarFill.scale.x = Math.max(0.001, ratio);
+      solid.hpBarFill.position.x = -(1 - ratio) * 1.1;
+      if (solid.hpBarFill.material && solid.hpBarFill.material.color) {
+        solid.hpBarFill.material.color.setHex(ratio <= 0.32 ? 0xff3b5c : ratio <= 0.65 ? 0xf59e0b : 0x38e8ff);
+      }
     }
 
     if (solid.destructibleHp <= 0) {
