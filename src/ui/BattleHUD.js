@@ -368,6 +368,13 @@ export class BattleHUD {
     }
     if (id === 'asteroid' || id === 'hound' || id === 'meteora' || id === 'viper' || id === 'ibis' || id === 'lightning' || id === 'egret') {
       const m = player.getShooterMode(id);
+      if (id === 'viper') {
+        if (player.charging[hand]) {
+          const pct = Math.round(player.chargeProgress[hand] * 100);
+          return `${keyTag} ${m.label} / 変化度 ${pct}% (威力一定)`;
+        }
+        return `${keyTag} ${m.label} / 長押し:変化度調整(威力一定)`;
+      }
       if (id === 'ibis' || id === 'lightning' || id === 'egret') {
         const cost = getTriggerDef(id).trionCost;
         return cd > 0.05
