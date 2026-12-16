@@ -47,6 +47,7 @@ export class Fighter {
     this.maxEnergy = this.derived.maxEnergy;
     this.energy = this.maxEnergy;
     this.energyRegenPerSec = this.derived.energyRegenPerSec;
+    this.energyRegenDelayTimer = 0;
     this.shieldMaxHp = this.derived.shieldMaxHp;
     this.shieldHp = this.shieldMaxHp;
     this.shieldBrokenTimer = 0;
@@ -101,7 +102,8 @@ export class Fighter {
     this.stepDir = new THREE.Vector3();
     this.thrusterActive = false;
     this.thrusterSpeed = 28;
-    this.thrusterRecoveryLock = 0.24;
+    this.thrusterRecoveryLock = 0.20;
+    this._thrusterHitIds = new Set();
     this._afterimageAccum = 0;
 
     // ハウンド用ロックオン状態
@@ -304,10 +306,11 @@ export class Fighter {
   /**
    * レイガスト専用オプション「スラスター」の超高速ジェット噴射を発動する。
    */
-  activateThruster(dir, speed, duration, effects, recoveryLock = 0.24) {
+  activateThruster(dir, speed, duration, effects, recoveryLock = 0.20) {
     this.thrusterActive = true;
     this.thrusterSpeed = speed;
     this.thrusterRecoveryLock = recoveryLock;
+    this._thrusterHitIds.clear();
     this.stepTimer = duration;
     this.stepDir.copy(dir).normalize();
     this._afterimageAccum = 0;
@@ -329,6 +332,7 @@ export class Fighter {
     this.switchLockTimer = Math.max(0, this.switchLockTimer - dt);
     this.stepCooldownTimer = Math.max(0, this.stepCooldownTimer - dt);
     this.shieldBrokenTimer = Math.max(0, this.shieldBrokenTimer - dt);
+    this.energyRegenDelayTimer = Math.max(0, this.energyRegenDelayTimer - dt);
 
     // グラスホッパーのスタック回復
     const ghDef = getTriggerDef('grasshopper');
@@ -367,7 +371,7 @@ export class Fighter {
           effects.spawnCloakParticle(this.getCenterPosition());
         }
       }
-    } else if (this.energy < this.maxEnergy) {
+    } else if (this.energy < this.maxEnergy && this.energyRegenDelayTimer <= 0) {
       this.energy = Math.min(this.maxEnergy, this.energy + this.energyRegenPerSec * dt);
     }
 
@@ -476,6 +480,9 @@ export class Fighter {
 
   consumeEnergy(amount) {
     this.energy = Math.max(0, this.energy - amount);
+    if (amount > 0) {
+      this.energyRegenDelayTimer = Math.max(this.energyRegenDelayTimer, 0.65);
+    }
   }
 
   /**
