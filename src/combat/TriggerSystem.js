@@ -213,7 +213,7 @@ export class TriggerSystem {
   }
 
   /**
-   * 弧月・スコーピオンの近接斬撃処理（短押し連続斬撃 / 長押しチャージ斬撃）
+   * 弧月・スコーピオンの近接斬撃処理（短押し連続斬撃 / 長押しチャージ斬撃・両手スコーピオン時はマンティス！）
    */
   _handleMelee(fighter, h, def, dt, allFighters, aimAssistEnabled = false) {
     if (fighter.cooldowns[h.hand] > 0) {
@@ -223,6 +223,9 @@ export class TriggerSystem {
       return;
     }
 
+    const mantisReady = def.id === 'scorpion' && fighter.hasDualScorpionActive();
+    const requiredCharge = mantisReady ? (def.mantisChargeTime || 0.42) : def.chargeTime;
+
     if (h.pressed) {
       fighter.charging[h.hand] = true;
       fighter.chargeTime[h.hand] = 0;
@@ -230,15 +233,138 @@ export class TriggerSystem {
 
     if (fighter.charging[h.hand] && h.down) {
       fighter.chargeTime[h.hand] += dt;
-      fighter.chargeProgress[h.hand] = Math.min(1, fighter.chargeTime[h.hand] / def.chargeTime);
+      fighter.chargeProgress[h.hand] = Math.min(1, fighter.chargeTime[h.hand] / requiredCharge);
     }
 
     if (fighter.charging[h.hand] && (h.released || !h.down)) {
-      const isHeavy = fighter.chargeTime[h.hand] >= def.chargeTime;
+      const isHeavy = fighter.chargeTime[h.hand] >= requiredCharge;
       fighter.charging[h.hand] = false;
       fighter.chargeTime[h.hand] = 0;
       fighter.chargeProgress[h.hand] = 0;
-      this._executeMeleeSlash(fighter, h.hand, def, isHeavy, allFighters, aimAssistEnabled);
+      if (mantisReady && isHeavy) {
+        this._executeMantisSlash(fighter, h.hand, def, allFighters, aimAssistEnabled);
+      } else {
+        this._executeMeleeSlash(fighter, h.hand, def, isHeavy, allFighters, aimAssistEnabled);
+      }
+    }
+  }
+
+  /**
+   * 両手スコーピオン連結「マンティス」：両手の刃を繋ぎ合わせた9.5mのしなる中距離伸縮刃
+   */
+  _executeMantisSlash(fighter, hand, def, allFighters, aimAssistEnabled = false) {
+    const cost = def.mantisCost || 16;
+    if (!fighter.hasEnergy(cost)) {
+      if (fighter.isPlayer && this.events) {
+        this.events.emit('banner', { text: `エネルギー不足で通常強斬撃（マンティス必要 ${cost} ENG）` });
+      }
+      this._executeMeleeSlash(fighter, hand, def, true, allFighters, aimAssistEnabled);
+      return;
+    }
+
+    fighter.consumeEnergy(cost);
+    const trionReachBonus = def.trionReachScaling ? fighter.stats.trion * def.trionReachScaling * 2.0 : 0;
+    const trionCdMult = Math.max(0.88, 1 - (fighter.stats.trion - 5) * 0.02);
+    const cd = (def.mantisCooldown || 1.85) * trionCdMult;
+    fighter.cooldowns.main = Math.max(fighter.cooldowns.main, cd);
+    fighter.cooldowns.sub = Math.max(fighter.cooldowns.sub, cd);
+
+    const range = (def.mantisRange || 9.5) + trionReachBonus;
+    const arcDeg = def.mantisArcDeg || 108;
+    const damage = (def.mantisDamage || 46) * fighter.derived.attackMult * fighter.damageScale;
+    const swingSign = hand === 'main' ? 1 : -1;
+
+    fighter.model.triggerSwing('main');
+    fighter.model.triggerSwing('sub');
+    fighter.model.triggerMantisExtend();
+
+    const origin = fighter.getCenterPosition();
+    const aimDir = fighter.getAimDirection();
+    const flatFwd = new THREE.Vector3(-Math.sin(fighter.yaw), 0, -Math.cos(fighter.yaw)).normalize();
+
+    // 踏み込み＋しなる鞭演出
+    fighter.velocity.x += flatFwd.x * 5.0;
+    fighter.velocity.z += flatFwd.z * 5.0;
+
+    this.effects.spawnMantisWhip(origin, fighter.yaw, fighter.pitch, range, arcDeg, swingSign);
+
+    if (fighter.isPlayer && this.events) {
+      this.events.emit('sfx', { type: 'slash', isHeavy: true, isSenku: true });
+      this.events.emit('banner', { text: 'マンティス発動！両手連結伸縮刃（9.5m）' });
+    }
+
+    if (this.pvpCallbacks) {
+      this.pvpCallbacks.onAction({
+        actorId: fighter.id,
+        kind: 'mantis',
+        hand,
+        origin: [origin.x, origin.y, origin.z],
+        yaw: fighter.yaw,
+        pitch: fighter.pitch,
+        range,
+        arcDeg,
+        swingSign,
+      });
+    }
+
+    // 射線上の破壊可能ブロック・エスクードにも斬撃ダメージ
+    const wallHit = this.physics.raycast(origin, aimDir, range);
+    if (wallHit && wallHit.solid && wallHit.solid.destructibleHp) {
+      const wDmg = damage * 1.15;
+      this.physics.damageSolid(wallHit.solid, wDmg, this.scene, this.effects);
+      this.effects.spawnHitSpark(wallHit.point, 0x22ff99, 10);
+      if (this.pvpCallbacks) {
+        const sIdx = this.physics.solids.indexOf(wallHit.solid);
+        if (sIdx >= 0) this.pvpCallbacks.onWallDamage(sIdx, wDmg);
+      }
+    }
+
+    // 広範囲の敵へ柔軟刃斬撃判定（しなって回り込むためシールド貫通補正+0.22）
+    const minCos = Math.cos(((arcDeg * 0.5) * Math.PI) / 180);
+    for (const enemy of allFighters) {
+      if (!enemy.alive || enemy.team === fighter.team) continue;
+
+      const enemyPos = enemy.getCenterPosition();
+      const diff = new THREE.Vector3().subVectors(enemyPos, origin);
+      const dist = diff.length();
+      if (dist > range + 0.8 || Math.abs(diff.y) > 2.8) continue;
+
+      const flatDiff = new THREE.Vector3(diff.x, 0, diff.z);
+      if (flatDiff.lengthSq() > 0.001) {
+        flatDiff.normalize();
+        if (flatFwd.dot(flatDiff) < minCos) continue;
+      }
+
+      if (!this.physics.hasLineOfSight(origin, enemyPos)) continue;
+
+      if (this.pvpCallbacks) {
+        this.pvpCallbacks.onHit({
+          target: enemy,
+          attacker: fighter,
+          rawDamage: damage,
+          fromPos: origin,
+          extraPierce: 0.22,
+          shieldDamageBonus: 1.2,
+          hitPos: enemyPos,
+        });
+        this.effects.spawnHitSpark(enemyPos, 0x22ff99, 12);
+      } else {
+        const res = enemy.applyDamage(damage, fighter, origin, this.effects, this.events, 0.22, 1.2);
+        this.effects.spawnHitSpark(enemyPos, res.blocked ? 0x4deeea : 0x22ff99, 12);
+        const kb = flatDiff.lengthSq() > 0.001 ? flatDiff : flatFwd;
+        enemy.velocity.x += kb.x * 7.5;
+        enemy.velocity.z += kb.z * 7.5;
+        enemy.velocity.y += 2.6;
+
+        if (fighter.isPlayer && this.events) {
+          this.events.emit('playerHit', {
+            target: enemy,
+            damage: res.applied,
+            blocked: res.blocked,
+            position: enemyPos,
+          });
+        }
+      }
     }
   }
 
@@ -1415,6 +1541,23 @@ export class TriggerSystem {
       actor.model.triggerSenkuExtend();
       const o = action.origin ? new THREE.Vector3(...action.origin) : actor.getCenterPosition();
       this.effects.spawnSenkuSlash(o, action.yaw ?? actor.yaw, action.pitch ?? actor.pitch, action.range || 14.5, action.arcDeg || 76);
+      if (this.events) this.events.emit('sfx', { type: 'slash', isHeavy: true, isSenku: true });
+      return;
+    }
+
+    if (action.kind === 'mantis') {
+      actor.model.triggerSwing('main');
+      actor.model.triggerSwing('sub');
+      actor.model.triggerMantisExtend();
+      const o = action.origin ? new THREE.Vector3(...action.origin) : actor.getCenterPosition();
+      this.effects.spawnMantisWhip(
+        o,
+        action.yaw ?? actor.yaw,
+        action.pitch ?? actor.pitch,
+        action.range || 9.5,
+        action.arcDeg || 108,
+        action.swingSign || 1
+      );
       if (this.events) this.events.emit('sfx', { type: 'slash', isHeavy: true, isSenku: true });
       return;
     }
