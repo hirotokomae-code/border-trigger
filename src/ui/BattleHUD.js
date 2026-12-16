@@ -414,7 +414,20 @@ export class BattleHUD {
         : `${synergy}押下で14.5m広範囲一閃 (消費24ENG)`;
     }
     if (id === 'kogetsu') return '短押し:連撃 / 長押し:高威力斬撃';
-    if (id === 'scorpion') return '軽量高速連撃 / 機動力+10%';
+    if (id === 'scorpion') {
+      if (player.hasDualScorpionActive && player.hasDualScorpionActive()) {
+        if (player.charging[hand]) {
+          const pct = Math.round(player.chargeProgress[hand] * 100);
+          return pct >= 99
+            ? '★ マンティス連結完了！離して9.5m伸縮刃 (16ENG)'
+            : `マンティス連結チャージ ${pct}%...`;
+        }
+        return cd > 0.35
+          ? `マンティス冷却中 (${cd.toFixed(1)}s) / 両手連結可`
+          : '★ 両手【マンティス】使用可！長押し:9.5m伸縮刃 (16ENG)';
+      }
+      return '軽量高速連撃 / 機動力+10% (両手装備でマンティス解放)';
+    }
     return '';
   }
 }
