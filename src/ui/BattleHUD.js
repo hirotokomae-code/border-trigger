@@ -389,9 +389,10 @@ export class BattleHUD {
         : '押下で目視透明化（レーダーには映る / 8.0ENG/s）';
     }
     if (id === 'escudo') {
+      const m = player.getEscudoMode();
       return cd > 0.05
-        ? `エスクード冷却中 (${cd.toFixed(1)}s) / 消費16ENG`
-        : '押下で物理盾ウォール召喚（耐久110・最大2枚・16ENG）';
+        ? `${keyTag} ${m.label} / 冷却中 (${cd.toFixed(1)}s)`
+        : `${keyTag} ${m.label} (耐久110・最大2枚・16ENG)`;
     }
     if (id === 'spider') {
       return cd > 0.05
