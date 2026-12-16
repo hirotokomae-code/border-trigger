@@ -32,6 +32,7 @@ function bootstrap() {
     mapId: cfg.mapId,
     weatherId: cfg.weatherId || 'clear',
     difficultyId: cfg.difficultyId,
+    cpuPresetId: cfg.cpuPresetId || 'random',
   });
 
   const resultUI = new ResultUI(
@@ -199,6 +200,23 @@ function bootstrap() {
       if (labelSpan) {
         labelSpan.textContent = `エイムアシスト＆近接自動追尾（${assistToggle.checked ? 'ON' : 'OFF'}）`;
       }
+    });
+  }
+
+  const perfToggle = document.getElementById('perf-counter-toggle');
+  const syncPerfToggleLabel = (on) => {
+    if (!perfToggle) return;
+    perfToggle.checked = on;
+    const labelSpan = perfToggle.parentElement?.querySelector('span');
+    if (labelSpan) {
+      labelSpan.textContent = `FPS / Ping カウンター表示（${on ? 'ON' : 'OFF'}）`;
+    }
+  };
+  syncPerfToggleLabel(hud.perfVisible);
+  if (perfToggle) {
+    perfToggle.addEventListener('change', () => {
+      hud.setPerfVisible(perfToggle.checked);
+      syncPerfToggleLabel(perfToggle.checked);
     });
   }
 
