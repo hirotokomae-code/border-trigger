@@ -354,10 +354,9 @@ export class BattleHUD {
         : '[F] シールド (押下:超高耐久物理盾)';
     }
     if (id === 'thruster') {
-      if (!player.hasRaygustActive()) return '※ 反対の手に「レイガスト」を起動で発動';
       return cd > 0.05
-        ? `スラスター冷却中 (${cd.toFixed(1)}s) / 消費22ENG`
-        : 'レイガスト連動OK！押下でジェット噴射 (消費22ENG)';
+        ? `スラスター冷却中 (${cd.toFixed(1)}s) / 消費20ENG`
+        : '押下でジェット突進＆体当たり攻撃 (38DMG / 20ENG)';
     }
     if (id === 'shield') {
       if (player.shieldBrokenTimer > 0) {
@@ -377,32 +376,32 @@ export class BattleHUD {
     }
     if (id === 'chameleon') {
       return player.chameleonActive
-        ? '光学迷彩 稼働中（他トリガー不可 / 8.5ENG/s）'
-        : '押下で完全透明化（起動中は他トリガー不可）';
+        ? '光学迷彩 稼働中（別トリガー押下で自動解除 / 8.0ENG/s）'
+        : '押下で完全透明化（片手単独OK / 8.0ENG/s）';
     }
     if (id === 'escudo') {
       return cd > 0.05
-        ? `エスクード冷却中 (${cd.toFixed(1)}s) / 消費18ENG`
-        : '押下で物理盾ウォール召喚（最大2枚・18ENG）';
+        ? `エスクード冷却中 (${cd.toFixed(1)}s) / 消費16ENG`
+        : '押下で物理盾ウォール召喚（耐久110・最大2枚・16ENG）';
     }
     if (id === 'spider') {
       return cd > 0.05
         ? `スパイダー冷却中 (${cd.toFixed(1)}s) / 消費14ENG`
-        : '押下でワイヤー陣展開（敵-42%減速・14ENG）';
+        : '押下でワイヤー陣展開（敵-40%減速・14ENG）';
     }
     if (id === 'bagworm') {
       return player.bagwormActive
-        ? 'ステルス稼働中 (消費6.5ENG/s・レーダー非表示)'
-        : 'ステルス一時停止 (押下で起動 / 6.5ENG/s)';
+        ? 'ステルス稼働中 (消費6.0ENG/s・レーダー非表示)'
+        : 'ステルス一時停止 (押下で起動 / 6.0ENG/s)';
     }
     if (id === 'grasshopper') {
       return `残チャージ ${player.grasshopperCharges}/${player.grasshopperMaxCharges} (消費10ENG)`;
     }
     if (id === 'senku') {
-      if (!player.hasKogetsuActive()) return '※ 反対の手に「弧月」を起動で発動';
+      const synergy = player.hasKogetsuActive() ? '【弧月連動CD短縮】' : '';
       return cd > 0.05
-        ? `旋空冷却中 (${cd.toFixed(1)}s) / 消費26ENG`
-        : '弧月連動OK！押下で14.5m一閃 (消費26ENG)';
+        ? `旋空冷却中 (${cd.toFixed(1)}s) / 消費24ENG`
+        : `${synergy}押下で14.5m広範囲一閃 (消費24ENG)`;
     }
     if (id === 'kogetsu') return '短押し:連撃 / 長押し:高威力斬撃';
     if (id === 'scorpion') return '軽量高速連撃 / 機動力+10%';
