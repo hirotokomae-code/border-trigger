@@ -3355,3 +3355,11 @@ body.touch-mode .palette-header .palette-keys {
 .manual-section-heading:first-child {
   margin-top: 0;
 }
+
+
+.touch-sub-mode {
+  right: 162px;
+  bottom: 12px;
+  border-color: rgba(52, 245, 168, 0.78);
+  color: var(--emerald);
+}
