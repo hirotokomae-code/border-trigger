@@ -21,6 +21,7 @@ export class TouchControlsUI {
     this.btnJump = document.getElementById('touch-btn-jump');
     this.btnStep = document.getElementById('touch-btn-step');
     this.btnMode = document.getElementById('touch-btn-mode');
+    this.btnSubMode = document.getElementById('touch-btn-sub-mode');
     this.btnPause = document.getElementById('touch-btn-pause');
 
     this.elMainPalette = document.getElementById('hud-main-palette');
@@ -190,10 +191,11 @@ export class TouchControlsUI {
     this._bindHoldButton(this.btnMain, (down) => this.input.setTouchMain(down));
     this._bindHoldButton(this.btnSub, (down) => this.input.setTouchSub(down));
 
-    // 4. JUMP / STEP / MODE(F) / MENU タップボタン
+    // 4. JUMP / STEP / MODE-M(F) / MODE-S(R) / MENU タップボタン
     this._bindTapButton(this.btnJump, () => this.input.triggerTouchJump());
     this._bindTapButton(this.btnStep, () => this.input.triggerTouchStep());
-    this._bindTapButton(this.btnMode, () => this.input.triggerTouchModeToggle());
+    this._bindTapButton(this.btnMode, () => this.input.triggerTouchMainMode());
+    this._bindTapButton(this.btnSubMode, () => this.input.triggerTouchSubMode());
     this._bindTapButton(this.btnPause, () => {
       this._resetAllTouches();
       if (this.onPausePressed) this.onPausePressed();

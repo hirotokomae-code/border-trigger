@@ -344,14 +344,16 @@ export class BattleHUD {
   _describeMode(player, hand) {
     const id = player.getActiveTriggerId(hand);
     const cd = player.cooldowns[hand] || 0;
+    const keyTag = hand === 'main' ? '[F]' : '[R]';
+    const compactTag = player.isShieldCompact && player.isShieldCompact() && player.shieldHand === hand ? ' (射撃時縮小)' : '';
     if (id === 'raygust') {
       const m = player.getRaygustMode();
       if (m.id === 'shield' && player.shieldBrokenTimer > 0) {
         return `⚠ シールド破壊中 (再展開まで ${player.shieldBrokenTimer.toFixed(1)}s)`;
       }
       return m.id === 'blade'
-        ? '[F] ブレード (短押し:連撃 / 長押し:強斬撃)'
-        : '[F] シールド (押下:超高耐久物理盾)';
+        ? `${keyTag} ブレード (短押し:連撃 / 長押し:強斬撃)`
+        : `${keyTag} シールド (押下:高耐久物理盾)${compactTag}`;
     }
     if (id === 'thruster') {
       return cd > 0.05
@@ -362,17 +364,17 @@ export class BattleHUD {
       if (player.shieldBrokenTimer > 0) {
         return `⚠ SHIELD BROKEN (再展開まで ${player.shieldBrokenTimer.toFixed(1)}s)`;
       }
-      return `[F] ${player.getShieldMode().label}`;
+      return `${keyTag} ${player.getShieldMode().label}${compactTag}`;
     }
     if (id === 'asteroid' || id === 'hound' || id === 'meteora' || id === 'viper' || id === 'ibis' || id === 'lightning' || id === 'egret') {
       const m = player.getShooterMode(id);
       if (id === 'ibis' || id === 'lightning' || id === 'egret') {
         const cost = getTriggerDef(id).trionCost;
         return cd > 0.05
-          ? `[F] ${m.label} / 装填中 ${cd.toFixed(1)}s (${cost}ENG)`
-          : `[F] ${m.label} / 消費${cost}ENG`;
+          ? `${keyTag} ${m.label} / 装填中 ${cd.toFixed(1)}s (${cost}ENG)`
+          : `${keyTag} ${m.label} / 消費${cost}ENG`;
       }
-      return `[F] ${m.label}`;
+      return `${keyTag} ${m.label}`;
     }
     if (id === 'chameleon') {
       return player.chameleonActive
