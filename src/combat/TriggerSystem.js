@@ -400,16 +400,12 @@ export class TriggerSystem {
       });
     }
 
-    // 射線上の破壊可能ブロック・エスクードにも斬撃ダメージ
+    // 射線上の障害物・エスクードにも斬撃ダメージ
     const wallHit = this.physics.raycast(origin, aimDir, range);
     if (wallHit && wallHit.solid && wallHit.solid.destructibleHp) {
-      const wDmg = damage * 1.15;
-      this.physics.damageSolid(wallHit.solid, wDmg, this.scene, this.effects);
+      const wDmg = damage * 1.45;
+      this._damageObstacle(wallHit.solid, wDmg, wallHit.point);
       this.effects.spawnHitSpark(wallHit.point, 0x22ff99, 10);
-      if (this.pvpCallbacks) {
-        const sIdx = this.physics.solids.indexOf(wallHit.solid);
-        if (sIdx >= 0) this.pvpCallbacks.onWallDamage(sIdx, wDmg);
-      }
     }
 
     // 広範囲の敵へ柔軟刃斬撃判定（しなって回り込むためシールド貫通補正+0.22）
@@ -574,16 +570,12 @@ export class TriggerSystem {
       });
     }
 
-    // 前方の破壊可能ブロックへの斬撃ダメージ
+    // 前方の障害物への斬撃ダメージ（弧月・スコーピオン・レイガスト固有の対物補正）
     const wallHit = this.physics.raycast(origin, aimDir, range);
     if (wallHit && wallHit.solid && wallHit.solid.destructibleHp) {
-      const wDmg = damage * 1.4;
-      this.physics.damageSolid(wallHit.solid, wDmg, this.scene, this.effects);
+      const wDmg = damage * (def.wallDamageMult || 1.35);
+      this._damageObstacle(wallHit.solid, wDmg, wallHit.point);
       this.effects.spawnHitSpark(wallHit.point, def.color, 6);
-      if (this.pvpCallbacks) {
-        const sIdx = this.physics.solids.indexOf(wallHit.solid);
-        if (sIdx >= 0) this.pvpCallbacks.onWallDamage(sIdx, wDmg);
-      }
     }
 
     // 範囲内の敵への斬撃判定
@@ -838,14 +830,11 @@ export class TriggerSystem {
       }
     } else if (wallHit) {
       endPoint = wallHit.point;
-      this.effects.spawnHitSpark(endPoint, def.color, 8);
+      this.effects.spawnHitSpark(endPoint, beamColor, 8);
       if (wallHit.solid && wallHit.solid.destructibleHp) {
-        const wDmg = damage * (def.wallDamageMult || 2.0);
-        this.physics.damageSolid(wallHit.solid, wDmg, this.scene, this.effects);
-        if (this.pvpCallbacks) {
-          const sIdx = this.physics.solids.indexOf(wallHit.solid);
-          if (sIdx >= 0) this.pvpCallbacks.onWallDamage(sIdx, wDmg);
-        }
+        // レッドバレット連動時は対物ダメージ極小、通常アイビス等は高対物破壊力！
+        const wDmg = isLead ? 2 : damage * (def.wallDamageMult || 2.0);
+        this._damageObstacle(wallHit.solid, wDmg, endPoint);
       }
     }
 
@@ -964,7 +953,7 @@ export class TriggerSystem {
       fighter.bagwormActive = !fighter.bagwormActive;
       if (fighter.isPlayer) {
         this.events.emit('banner', {
-          text: fighter.bagwormActive ? 'バッグワーム：ステルス起動（維持6.5ENG/s）' : 'バッグワーム：一時解除',
+          text: fighter.bagwormActive ? 'バッグワーム：ステルス起動（敵レーダー非表示 / 6.0ENG/s）' : 'バッグワーム：一時解除（敵レーダーに再表示）',
         });
         this.events.emit('sfx', { type: 'modeToggle' });
       }
@@ -1183,15 +1172,33 @@ export class TriggerSystem {
       }
     }
 
-    // 軌道上の破壊可能壁を真っ二つに破壊
-    const wallHit = this.physics.raycast(origin, aimDir, def.range);
-    if (wallHit && wallHit.solid && wallHit.solid.destructibleHp) {
-      const wDmg = damage * 2.2;
-      this.physics.damageSolid(wallHit.solid, wDmg, this.scene, this.effects);
-      if (this.pvpCallbacks) {
-        const sIdx = this.physics.solids.indexOf(wallHit.solid);
-        if (sIdx >= 0) this.pvpCallbacks.onWallDamage(sIdx, wDmg);
+    // 旋空弧月の広範囲一閃：斬撃扇形内の全障害物へ高い対物ダメージを与えて薙ぎ払う！
+    const senkuWallDmg = damage * (def.wallDamageMult || 2.5);
+    const senkuMinCos = Math.cos(((def.arcDeg * 0.55) * Math.PI) / 180);
+    const hitSolids = new Set();
+    const directWallHit = this.physics.raycast(origin, aimDir, def.range);
+    if (directWallHit && directWallHit.solid && directWallHit.solid.destructibleHp) {
+      hitSolids.add(directWallHit.solid);
+      this._damageObstacle(directWallHit.solid, senkuWallDmg, directWallHit.point);
+    }
+    for (let i = 0; i < this.physics.solids.length; i++) {
+      const solid = this.physics.solids[i];
+      if (!solid || solid.destroyed || !solid.destructibleHp || hitSolids.has(solid)) continue;
+      const cx = Math.max(solid.minX, Math.min(origin.x, solid.maxX));
+      const cy = Math.max(solid.minY, Math.min(origin.y, solid.maxY));
+      const cz = Math.max(solid.minZ, Math.min(origin.z, solid.maxZ));
+      const dx = cx - origin.x;
+      const dy = cy - origin.y;
+      const dz = cz - origin.z;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist > def.range || Math.abs(dy) > 3.6) continue;
+      const hLen = Math.hypot(dx, dz);
+      if (hLen > 0.05) {
+        const dot = (dx / hLen) * flatFwd.x + (dz / hLen) * flatFwd.z;
+        if (dot < senkuMinCos) continue;
       }
+      hitSolids.add(solid);
+      this._damageObstacle(solid, senkuWallDmg, new THREE.Vector3(cx, cy, cz));
     }
 
     const minCos = Math.cos(((def.arcDeg * 0.5) * Math.PI) / 180);
@@ -1341,7 +1348,7 @@ export class TriggerSystem {
         blastRadius: def.blastRadius,
         selfDamageMult: def.selfDamageMult || 0,
         shieldDamageMult: def.shieldDamageMult || 1.0,
-        wallDamageMult: isLead ? 0.25 : def.wallDamageMult,
+        wallDamageMult: isLead ? (lbDef.wallDamageMult ?? 0.08) : (def.wallDamageMult ?? 1.15),
         isLeadBullet: isLead,
         leadStacks: isLead ? (lbDef.shooterStacks || 1) : 0,
         color: shotColor,
@@ -1648,19 +1655,16 @@ export class TriggerSystem {
     const hitRadius = def.hitRadius || 1.65;
     const damage = (def.damage || 38) * fighter.derived.attackMult * fighter.damageScale;
 
-    // 1. 進路上の破壊可能壁・エスクードを体当たりで粉砕！
-    const wallHit = this.physics.raycast(origin, rushDir, 2.1);
+    // 1. 進路上の障害物・エスクードを体当たりで粉砕！
+    const wallHit = this.physics.raycast(origin, rushDir, 2.2);
     if (wallHit && wallHit.solid && wallHit.solid.destructibleHp) {
       const sIdx = this.physics.solids.indexOf(wallHit.solid);
       const wallKey = `wall_${sIdx}`;
       if (!fighter._thrusterHitIds.has(wallKey)) {
         fighter._thrusterHitIds.add(wallKey);
-        const wDmg = def.wallDamage || 65;
-        this.physics.damageSolid(wallHit.solid, wDmg, this.scene, this.effects);
+        const wDmg = def.wallDamage || 90;
+        this._damageObstacle(wallHit.solid, wDmg, wallHit.point);
         this.effects.spawnHitSpark(wallHit.point, def.color, 10);
-        if (this.pvpCallbacks && sIdx >= 0) {
-          this.pvpCallbacks.onWallDamage(sIdx, wDmg);
-        }
       }
     }
 
@@ -1716,15 +1720,41 @@ export class TriggerSystem {
     }
   }
 
+  _damageObstacle(solid, damage, hitPoint = null) {
+    if (!solid || solid.destroyed || !solid.destructibleHp || damage <= 0) return false;
+    const sIdx = this.physics.solids.indexOf(solid);
+    const collapsed = this.physics.damageSolid(solid, damage, this.scene, this.effects, hitPoint);
+    if (collapsed && this.events) {
+      this.events.emit('sfx', { type: 'shieldBreak' });
+    }
+    if (this.pvpCallbacks && sIdx >= 0) {
+      this.pvpCallbacks.onWallDamage(sIdx, damage, solid);
+    }
+    return collapsed;
+  }
+
   /**
    * オンラインPvP用：他プレイヤー・リモートAIの攻撃・スキルエフェクトをローカル画面へ再現する
    */
   replayRemoteAction(action, fighters) {
     if (!action || !action.kind) return;
     if (action.kind === 'wall_damage') {
-      const solid = this.physics.solids[action.solidIndex];
-      if (solid && !solid.destroyed && solid.destructibleHp) {
-        this.physics.damageSolid(solid, Number(action.damage) || 0, this.scene, this.effects);
+      let solid = this.physics.solids[action.solidIndex];
+      if ((!solid || (action.solidId && solid.id !== action.solidId)) && action.solidId) {
+        solid = this.physics.solids.find((s) => s.id === action.solidId);
+      }
+      if (solid && !solid.destroyed) {
+        const collapsed = this.physics.syncSolidDamage(
+          solid,
+          Number(action.damage) || 0,
+          typeof action.hpAfter === 'number' ? action.hpAfter : undefined,
+          Boolean(action.destroyed),
+          this.scene,
+          this.effects
+        );
+        if (collapsed && this.events) {
+          this.events.emit('sfx', { type: 'shieldBreak' });
+        }
       }
       return;
     }
