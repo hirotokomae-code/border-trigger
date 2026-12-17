@@ -230,7 +230,10 @@
        IN-GAME TACTICAL HUD
        ========================================================= -->
   <div id="battle-hud" class="hud-layer hidden">
-    <div id="hud-perf-badge" class="hud-perf-badge perf-good">60 FPS · LOCAL</div>
+    <div class="hud-perf-strip">
+      <div id="hud-perf-badge" class="hud-perf-badge perf-good">60 FPS · LOCAL</div>
+      <button type="button" id="btn-lite-mode" class="btn-lite-mode" title="影・エフェクトを軽量化してFPSを向上">⚡ 軽量: OFF</button>
+    </div>
     <div id="damage-flash" class="damage-flash"></div>
     <div id="pinch-noise" class="pinch-noise hidden"></div>
     <div id="damage-popup-layer" class="damage-popup-layer"></div>
@@ -411,9 +414,9 @@
         <div class="pause-setting">
           <label>グラフィック品質（負荷調整）</label>
           <div class="quality-group" id="gfx-quality-group">
-            <button type="button" class="quality-btn" data-quality="low">低（軽量）</button>
-            <button type="button" class="quality-btn active" data-quality="medium">中（推奨）</button>
-            <button type="button" class="quality-btn" data-quality="high">高（高品質）</button>
+            <button type="button" class="quality-btn" data-quality="low">低（最軽量）</button>
+            <button type="button" class="quality-btn active" data-quality="medium">中（60FPS標準）</button>
+            <button type="button" class="quality-btn" data-quality="high">高（Bloom有）</button>
           </div>
         </div>
         <div class="pause-actions">
