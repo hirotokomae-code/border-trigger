@@ -62,6 +62,7 @@ export class BattleHUD {
     this.comboDamage = 0;
     this.comboTimer = 0;
     this._projVec = new THREE.Vector3();
+    this._prevHudCache = {};
 
     // ダメージ数値ポップアップ用DOMオブジェクトプール（20個を再利用しDOM生成・破棄スパイクを防止）
     this._dmgPool = [];
@@ -274,10 +275,14 @@ export class BattleHUD {
   update(dt, elapsedSec, player, fighters, physics, camera) {
     if (!player) return;
 
-    // タイマー
+    // タイマー（変化した秒だけDOM更新）
     const mm = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
     const ss = String(Math.floor(elapsedSec % 60)).padStart(2, '0');
-    this.elTimer.textContent = `${mm}:${ss}`;
+    const timerStr = `${mm}:${ss}`;
+    if (this._prevHudCache.timer !== timerStr) {
+      this._prevHudCache.timer = timerStr;
+      this.elTimer.textContent = timerStr;
+    }
 
     // ヒットマーカー・被弾フラッシュ・バナー減衰
     if (this.hitTimer > 0) {
@@ -303,11 +308,15 @@ export class BattleHUD {
       }
     }
 
-    // トリオンゲージ（HPは整数で与ダメージ集計と完全一致）
+    // トリオンゲージ（値が変わった時だけDOM更新）
     const pct = Math.max(0, (player.trion / player.maxTrion) * 100);
-    this.elTrionText.textContent = `${Math.round(player.trion)} / ${player.maxTrion}`;
-    this.elTrionFill.style.width = `${pct}%`;
-    this.elTrionLag.style.width = `${pct}%`;
+    const trionStr = `${Math.round(player.trion)} / ${player.maxTrion}`;
+    if (this._prevHudCache.trion !== trionStr) {
+      this._prevHudCache.trion = trionStr;
+      this.elTrionText.textContent = trionStr;
+      this.elTrionFill.style.width = `${pct}%`;
+      this.elTrionLag.style.width = `${pct}%`;
+    }
     this.elTrionFill.classList.toggle('low', player.trionLeak);
 
     this.elLeakWarn.classList.toggle('hidden', !player.trionLeak);
@@ -368,8 +377,16 @@ export class BattleHUD {
     this._updatePaletteHighlight(this.elMainPalette, player.activeMainSlot, switching, isLinked, mainFlash);
     this._updatePaletteHighlight(this.elSubPalette, player.activeSubSlot, switching, isLinked, subFlash);
 
-    this.elMainMode.textContent = this._describeMode(player, 'main');
-    this.elSubMode.textContent = this._describeMode(player, 'sub');
+    const nextMainMode = this._describeMode(player, 'main');
+    if (this._prevHudCache.mainMode !== nextMainMode) {
+      this._prevHudCache.mainMode = nextMainMode;
+      this.elMainMode.textContent = nextMainMode;
+    }
+    const nextSubMode = this._describeMode(player, 'sub');
+    if (this._prevHudCache.subMode !== nextSubMode) {
+      this._prevHudCache.subMode = nextSubMode;
+      this.elSubMode.textContent = nextSubMode;
+    }
     const activeSniper = player.getActiveSniperId ? player.getActiveSniperId() : null;
     const scoped = player.isScoped();
     // スナイパー装備時の腰撃ち（非スコープ）およびスコープ覗き込み中は通常クロスヘアを非表示！

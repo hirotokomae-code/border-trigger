@@ -16,12 +16,21 @@ export class RadarUI {
     this.half = this.size / 2;
     this.range = PHYSICS.RADAR_RANGE;
     this.sweepAngle = 0;
+    this._renderAccum = 0;
+    this._sweepGrad = this.ctx.createRadialGradient(this.half, this.half, 4, this.half, this.half, this.half - 10);
+    this._sweepGrad.addColorStop(0, 'rgba(52, 245, 168, 0.24)');
+    this._sweepGrad.addColorStop(1, 'rgba(56, 217, 255, 0.02)');
   }
 
   render(player, fighters, physics, dt = 0.016) {
     if (!player) return;
 
     this.sweepAngle = (this.sweepAngle + dt * 2.1) % (Math.PI * 2);
+    // 2Dレーダー再描画＋LOS判定を20Hz（50ms間隔）へ間引いてメインスレッド負荷を1/3へ削減
+    this._renderAccum += dt;
+    if (this._renderAccum < 0.05) return;
+    this._renderAccum = 0;
+
     this.elStealthBadge.classList.toggle('hidden', !player.bagwormActive);
 
     const ctx = this.ctx;
@@ -55,11 +64,8 @@ export class RadarUI {
     ctx.lineTo(w - 6, cy);
     ctx.stroke();
 
-    // 回転スキャン・スイープビーム
-    const sweepGrad = ctx.createRadialGradient(cx, cy, 4, cx, cy, radius);
-    sweepGrad.addColorStop(0, 'rgba(52, 245, 168, 0.24)');
-    sweepGrad.addColorStop(1, 'rgba(56, 217, 255, 0.02)');
-    ctx.fillStyle = sweepGrad;
+    // 回転スキャン・スイープビーム（事前生成グラデーションを再利用）
+    ctx.fillStyle = this._sweepGrad;
     ctx.beginPath();
     ctx.moveTo(cx, cy);
     ctx.arc(cx, cy, radius, this.sweepAngle - 0.55, this.sweepAngle);
@@ -95,26 +101,38 @@ export class RadarUI {
       };
     };
 
-    // マップ遮蔽物シルエット
+    // マップ遮蔽物シルエット（通常・破壊可能でバッチ描画してCanvas呼び出しを激減）
+    ctx.fillStyle = 'rgba(100, 175, 225, 0.28)';
+    ctx.beginPath();
     for (const s of physics.solids) {
-      if (s.destroyed) continue;
-      const corners = [
-        toRadar(s.minX, s.minZ),
-        toRadar(s.maxX, s.minZ),
-        toRadar(s.maxX, s.maxZ),
-        toRadar(s.minX, s.maxZ),
-      ];
-      ctx.fillStyle = s.destructibleHp
-        ? 'rgba(245, 158, 11, 0.34)'
-        : 'rgba(100, 175, 225, 0.28)';
-      ctx.beginPath();
-      ctx.moveTo(corners[0].x, corners[0].y);
-      ctx.lineTo(corners[1].x, corners[1].y);
-      ctx.lineTo(corners[2].x, corners[2].y);
-      ctx.lineTo(corners[3].x, corners[3].y);
+      if (s.destroyed || s.destructibleHp) continue;
+      const c0 = toRadar(s.minX, s.minZ);
+      const c1 = toRadar(s.maxX, s.minZ);
+      const c2 = toRadar(s.maxX, s.maxZ);
+      const c3 = toRadar(s.minX, s.maxZ);
+      ctx.moveTo(c0.x, c0.y);
+      ctx.lineTo(c1.x, c1.y);
+      ctx.lineTo(c2.x, c2.y);
+      ctx.lineTo(c3.x, c3.y);
       ctx.closePath();
-      ctx.fill();
     }
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(245, 158, 11, 0.34)';
+    ctx.beginPath();
+    for (const s of physics.solids) {
+      if (s.destroyed || !s.destructibleHp) continue;
+      const c0 = toRadar(s.minX, s.minZ);
+      const c1 = toRadar(s.maxX, s.minZ);
+      const c2 = toRadar(s.maxX, s.maxZ);
+      const c3 = toRadar(s.minX, s.maxZ);
+      ctx.moveTo(c0.x, c0.y);
+      ctx.lineTo(c1.x, c1.y);
+      ctx.lineTo(c2.x, c2.y);
+      ctx.lineTo(c3.x, c3.y);
+      ctx.closePath();
+    }
+    ctx.fill();
 
     // キャラクターの描画（味方 / 感知敵）
     const playerEye = player.getEyePosition();
