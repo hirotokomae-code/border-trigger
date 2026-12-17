@@ -270,11 +270,12 @@ export class TriggerSystem {
    */
   tryTriggerGrasshopperStep(fighter, moveInput) {
     if (!fighter || !fighter.alive) return false;
-    if (fighter.switchLockTimer > 0 || fighter.stepTimer > 0 || fighter.leadStacks > 0) return false;
+    // 鉛弾拘束（行動不能）中でもグラスホッパーの反発機動は使用可能！
+    if (fighter.switchLockTimer > 0 || fighter.stepTimer > 0) return false;
     const ghHand = fighter.getActiveGrasshopperHand ? fighter.getActiveGrasshopperHand() : null;
     if (!ghHand) return false;
     const def = getTriggerDef('grasshopper');
-    if (fighter.cooldowns[ghHand] > 0) return false;
+    if (fighter.cooldowns[ghHand] > 0 || fighter.grasshopperCharges <= 0) return false;
     return this._executeGrasshopper(fighter, ghHand, def, moveInput, 'step');
   }
 
@@ -773,6 +774,62 @@ export class TriggerSystem {
       dir.normalize();
     }
 
+    // 鉛弾連動スナイパーは即着ビームではなく、回避可能な超低速の黒い実体弾（24m/s）として発射！
+    if (isLead) {
+      const leadSpeed = lbDef.sniperProjectileSpeed || 24;
+      const leadLife = 4.6;
+      const shotColor = 0x3b2f4a;
+      const stacks = lbDef.sniperStacks || 2;
+      this.effects.spawnMuzzleFlash(muzzle, shotColor, 1.35);
+      this._acquireProjectile({
+        owner: fighter,
+        triggerId: def.id,
+        origin: muzzle.clone(),
+        direction: dir.clone(),
+        speed: leadSpeed,
+        damage: lbDef.chipDamage || 1,
+        lifetime: leadLife,
+        homing: false,
+        target: null,
+        turnRate: 0,
+        curved: false,
+        explosive: false,
+        blastRadius: 0,
+        selfDamageMult: 0,
+        shieldDamageMult: 0,
+        wallDamageMult: lbDef.wallDamageMult ?? 0.08,
+        isLeadBullet: true,
+        leadStacks: stacks,
+        color: shotColor,
+        pvpCallbacks: this.pvpCallbacks,
+      });
+      if (this.pvpCallbacks) {
+        this.pvpCallbacks.onAction({
+          actorId: fighter.id,
+          kind: 'shoot',
+          hand: h.hand,
+          triggerId: def.id,
+          baseOrigin: [muzzle.x, muzzle.y, muzzle.z],
+          shots: [{ o: [muzzle.x, muzzle.y, muzzle.z], d: [dir.x, dir.y, dir.z] }],
+          speed: leadSpeed,
+          lifetime: leadLife,
+          homing: false,
+          targetId: null,
+          turnRate: 0,
+          curved: false,
+          explosive: false,
+          blastRadius: 0,
+          isLeadBullet: true,
+          leadStacks: stacks,
+          color: shotColor,
+        });
+      }
+      if (this.events) {
+        this.events.emit('sfx', { type: 'shoot', triggerId: def.id });
+      }
+      return;
+    }
+
     // 地形・破壊可能壁との交差
     const wallHit = this.physics.raycast(muzzle, dir, def.range);
     let maxDist = wallHit ? wallHit.distance : def.range;
@@ -1015,15 +1072,9 @@ export class TriggerSystem {
   }
 
   /**
-   * グラスホッパー実行（高速水平ステップ / 上空立体跳躍の2モード対応）
+   * グラスホッパー実行（高速水平ステップ / 上空立体跳躍の2モード対応・鉛弾拘束中でも発動可能！）
    */
   _executeGrasshopper(fighter, hand, def, input, forceModeId = null) {
-    if (fighter.leadStacks > 0) {
-      if (fighter.isPlayer && this.events) {
-        this.events.emit('banner', { text: '鉛弾拘束中のためグラスホッパー使用不可！（Shift+22ENGで解除）' });
-      }
-      return false;
-    }
     if (fighter.cooldowns[hand] > 0) return false;
     if (fighter.grasshopperCharges <= 0) {
       if (fighter.isPlayer && this.events) {
@@ -1298,8 +1349,9 @@ export class TriggerSystem {
         fighter.damageScale *
         (def.explosive && isSalvo ? 0.62 : isSalvo ? 0.92 : 1.08);
 
-    const projSpeed = def.projectileSpeed * (isLead ? (lbDef.speedMult || 0.78) : 1.0);
-    const homingTurn = fighter.derived.homingTurnRate * (isLead && def.homing ? (lbDef.homingTurnMult || 0.55) : 1.0);
+    const projSpeed = def.projectileSpeed * (isLead ? (lbDef.speedMult || 0.38) : 1.0);
+    const projLife = def.projectileLifetime * (isLead ? 1.55 : 1.0);
+    const homingTurn = fighter.derived.homingTurnRate * (isLead && def.homing ? (lbDef.homingTurnMult || 0.45) : 1.0);
     const shotColor = isLead ? 0x3b2f4a : def.color;
     const finalDmg = isLead ? (lbDef.chipDamage || 1) : dmgPerCube;
 
@@ -1348,7 +1400,7 @@ export class TriggerSystem {
         direction: dir,
         speed: projSpeed,
         damage: finalDmg,
-        lifetime: def.projectileLifetime,
+        lifetime: projLife,
         homing: def.homing,
         target: homingTarget,
         turnRate: homingTurn,
@@ -1381,7 +1433,7 @@ export class TriggerSystem {
         baseOrigin: [baseOrigin.x, baseOrigin.y, baseOrigin.z],
         shots: netShots,
         speed: projSpeed,
-        lifetime: def.projectileLifetime,
+        lifetime: projLife,
         homing: def.homing,
         targetId: homingTarget ? homingTarget.id : null,
         turnRate: homingTurn,
