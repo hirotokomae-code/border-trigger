@@ -862,15 +862,15 @@ export class GameEngine {
         Math.min(1.08, this.player.pitch - frameInput.mouseDY * this.mouseSensitivity * sensMult)
       );
 
-      // Shift入力：鉛弾拘束中は22ENGパージ → レイガスト＋スラスター連動突進 → グラスホッパー水平ステップ（通常Shiftステップは廃止）
-      const purgedLead = frameInput.stepPressed && this.player.leadStacks > 0
+      // Shift入力：グラスホッパー起動中なら鉛弾拘束中でも即水平ステップ発動 → 拘束中は22ENGパージ → レイガスト＋スラスター連動突進
+      const ghStepUsed = frameInput.stepPressed
+        ? this.triggers.tryTriggerGrasshopperStep(this.player, frameInput)
+        : false;
+      const purgedLead = !ghStepUsed && frameInput.stepPressed && this.player.leadStacks > 0
         ? this.player.tryPurgeLeadWeights(this.effects, this.events)
         : false;
-      const thrusterStepUsed = !purgedLead && frameInput.stepPressed
+      const thrusterStepUsed = !ghStepUsed && !purgedLead && frameInput.stepPressed
         ? this.triggers.tryTriggerLinkedThruster(this.player, frameInput)
-        : false;
-      const ghStepUsed = !purgedLead && !thrusterStepUsed && frameInput.stepPressed
-        ? this.triggers.tryTriggerGrasshopperStep(this.player, frameInput)
         : false;
       this.player.updateMovement(
         dt,
