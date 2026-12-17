@@ -153,36 +153,13 @@ export class CharacterModel {
     const hairPalette = isAlly ? ALLY_HAIR_COLORS : ENEMY_HAIR_COLORS;
     const hairColor = hairPalette[appearanceIndex % hairPalette.length];
 
-    this.jacketMat = new THREE.MeshStandardMaterial({
-      color: jacketColor,
-      roughness: 0.64,
-      metalness: 0.14,
-    });
-    this.jacketSubMat = new THREE.MeshStandardMaterial({
-      color: jacketSub,
-      roughness: 0.54,
-      metalness: 0.20,
-    });
-    this.pantsMat = new THREE.MeshStandardMaterial({
-      color: pantsColor,
-      roughness: 0.76,
-      metalness: 0.06,
-    });
-    this.bootsMat = new THREE.MeshStandardMaterial({
-      color: bootsColor,
-      roughness: 0.52,
-      metalness: 0.22,
-    });
-    this.skinMat = new THREE.MeshStandardMaterial({
-      color: skinColor,
-      roughness: 0.72,
-      metalness: 0.02,
-    });
-    this.hairMat = new THREE.MeshStandardMaterial({
-      color: hairColor,
-      roughness: 0.56,
-      metalness: 0.08,
-    });
+    // 人型アバターは軽量な MeshLambertMaterial＋接地コンタクトシャドウに統一（6機同時描画のGPU負荷を激減）
+    this.jacketMat = new THREE.MeshLambertMaterial({ color: jacketColor });
+    this.jacketSubMat = new THREE.MeshLambertMaterial({ color: jacketSub });
+    this.pantsMat = new THREE.MeshLambertMaterial({ color: pantsColor });
+    this.bootsMat = new THREE.MeshLambertMaterial({ color: bootsColor });
+    this.skinMat = new THREE.MeshLambertMaterial({ color: skinColor });
+    this.hairMat = new THREE.MeshLambertMaterial({ color: hairColor });
     this.eyeMat = new THREE.MeshBasicMaterial({ color: isAlly ? 0x152238 : 0x45121d });
     this.eyeWhiteMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
 
@@ -472,9 +449,10 @@ export class CharacterModel {
   }
 
   _mesh(geo, mat) {
+    // 接地コンタクトシャドウ（groundShadow）があるため、キャラ細部パーツの動的シャドウ描画をオフにして大幅軽量化
     const m = new THREE.Mesh(geo, mat);
-    m.castShadow = true;
-    m.receiveShadow = true;
+    m.castShadow = false;
+    m.receiveShadow = false;
     return m;
   }
 
