@@ -141,6 +141,9 @@ export class BattleHUD {
     if (this.elPinchNoise) this.elPinchNoise.classList.add('hidden');
     this._buildPalettes(player);
     this._buildRosters(fighters);
+    if (this.radar && this.radar.setMapSize) {
+      this.radar.setMapSize(mapDef && mapDef.size);
+    }
   }
 
   _buildPalettes(player) {
