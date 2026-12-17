@@ -354,8 +354,8 @@ export class Fighter {
         events.emit('playerDamaged', { amount: chip, blocked: false });
         events.emit('banner', {
           text: this.leadStacks >= 3
-            ? `⚠ 鉛弾・重度拘束 (Lv.${this.leadStacks})！移動不能（Shift+22ENGで解除）`
-            : `⚠ 鉛弾付着 (Lv.${this.leadStacks})！鈍足＆回避封じ（Shift+22ENGで解除）`,
+            ? `⚠ 鉛弾・重度拘束 (Lv.${this.leadStacks})！移動不能（グラスホッパーで機動可／Shift+22ENGで解除）`
+            : `⚠ 鉛弾付着 (Lv.${this.leadStacks})！鈍足化（グラスホッパー機動可／Shift+22ENGで解除）`,
         });
       } else if (attacker && attacker.isPlayer && prevStacks < 3 && this.leadStacks >= 3) {
         events.emit('banner', { text: `鉛弾・重度拘束成立！${this.name} を地面に縫い付けた！` });
