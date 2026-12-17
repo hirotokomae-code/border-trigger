@@ -1087,36 +1087,47 @@ export class GameEngine {
     const targetCloseFactor = scoped ? 0 : Math.max(0, Math.min(1, (7.2 - nearestEnemyDist) / 5.0));
     this._closeCamFactor += (targetCloseFactor - this._closeCamFactor) * damp(8);
 
-    const pivotY = 1.68 + this._closeCamFactor * 0.36;
-    const shoulderOffset = scoped ? 0.32 : 0.76 + this._closeCamFactor * 0.24;
-    const pivot = new THREE.Vector3(fighter.position.x, fighter.position.y + pivotY, fighter.position.z);
-    const right = new THREE.Vector3(Math.cos(fighter.yaw), 0, -Math.sin(fighter.yaw));
-    const shoulderTarget = pivot.clone().addScaledVector(right, shoulderOffset);
+    let desiredPos;
+    let desiredLook;
+    let hit = null;
+    let actualDist = 0;
 
-    const cosP = Math.cos(fighter.pitch);
-    const sinP = Math.sin(fighter.pitch);
-    // カメラはキャラクターの背面方向 (+sin(yaw), -sin(pitch), +cos(yaw)) へ配置
-    const backDir = new THREE.Vector3(
-      Math.sin(fighter.yaw) * cosP,
-      -sinP,
-      Math.cos(fighter.yaw) * cosP
-    ).normalize();
+    if (scoped) {
+      // スコープ覗き込み時は自機モデルを完全非表示にし、一人称アイポイントから視差ゼロで精密照準
+      desiredPos = new THREE.Vector3(fighter.position.x, fighter.position.y + 1.56, fighter.position.z);
+      desiredLook = desiredPos.clone().addScaledVector(fighter.getAimDirection(), 60);
+    } else {
+      const pivotY = 1.68 + this._closeCamFactor * 0.36;
+      const shoulderOffset = 0.76 + this._closeCamFactor * 0.24;
+      const pivot = new THREE.Vector3(fighter.position.x, fighter.position.y + pivotY, fighter.position.z);
+      const right = new THREE.Vector3(Math.cos(fighter.yaw), 0, -Math.sin(fighter.yaw));
+      const shoulderTarget = pivot.clone().addScaledVector(right, shoulderOffset);
 
-    const idealDist = scoped ? 1.85 : 4.75 + this._closeCamFactor * 1.45;
-    const hit = this.physics.raycast(shoulderTarget, backDir, idealDist);
-    const actualDist = hit ? Math.max(0.65, hit.distance - 0.25) : idealDist;
+      const cosP = Math.cos(fighter.pitch);
+      const sinP = Math.sin(fighter.pitch);
+      // カメラはキャラクターの背面方向 (+sin(yaw), -sin(pitch), +cos(yaw)) へ配置
+      const backDir = new THREE.Vector3(
+        Math.sin(fighter.yaw) * cosP,
+        -sinP,
+        Math.cos(fighter.yaw) * cosP
+      ).normalize();
 
-    const desiredPos = shoulderTarget.clone().addScaledVector(backDir, actualDist);
-    desiredPos.y = Math.max(0.45, desiredPos.y);
-    const desiredLook = shoulderTarget.clone().addScaledVector(fighter.getAimDirection(), 42);
+      const idealDist = 4.75 + this._closeCamFactor * 1.45;
+      hit = this.physics.raycast(shoulderTarget, backDir, idealDist);
+      actualDist = hit ? Math.max(0.65, hit.distance - 0.25) : idealDist;
 
-    // 指数ダンピングによる滑らか追従（試合開始直後や壁衝突時は即追従してめり込み防止）
-    if (!this._camSmoothReady || desiredPos.distanceToSquared(this._camSmoothPos) > 36) {
+      desiredPos = shoulderTarget.clone().addScaledVector(backDir, actualDist);
+      desiredPos.y = Math.max(0.45, desiredPos.y);
+      desiredLook = shoulderTarget.clone().addScaledVector(fighter.getAimDirection(), 42);
+    }
+
+    // 指数ダンピングによる滑らか追従（試合開始直後・スコープ切替直後・壁衝突時は即追従してめり込み防止）
+    if (!this._camSmoothReady || scoped || desiredPos.distanceToSquared(this._camSmoothPos) > 36) {
       this._camSmoothPos.copy(desiredPos);
       this._camSmoothLook.copy(desiredLook);
       this._camSmoothReady = true;
     } else {
-      const posSpeed = hit ? 38 : scoped ? 28 : 22;
+      const posSpeed = hit ? 38 : 22;
       this._camSmoothPos.lerp(desiredPos, damp(posSpeed));
       this._camSmoothLook.lerp(desiredLook, damp(28));
     }
@@ -1132,11 +1143,12 @@ export class GameEngine {
 
     this.camera.lookAt(this._camSmoothLook);
 
-    // 近距離戦（敵が6m以内）や壁際でカメラが近づいたときに自キャラを半透明化して照準を見やすくする
+    // スコープ覗き込み中は自キャラを完全非表示にして一切映らないようにする
+    fighter.model.root.visible = fighter.alive && !scoped;
+
+    // 非スコープ時：近距離戦（敵が6m以内）や壁際でカメラが近づいたときに自キャラを半透明化して照準を見やすくする
     let targetOpacity = 1.0;
-    if (scoped) {
-      targetOpacity = 0.24;
-    } else if (actualDist < 3.4 || nearestEnemyDist < 5.8) {
+    if (!scoped && (actualDist < 3.4 || nearestEnemyDist < 5.8)) {
       const distAlpha = actualDist < 3.4 ? 0.28 + ((actualDist - 0.65) / 2.75) * 0.52 : 1.0;
       const enemyAlpha = nearestEnemyDist < 5.8 ? 0.34 + Math.max(0, (nearestEnemyDist - 1.8) / 4.0) * 0.56 : 1.0;
       targetOpacity = Math.min(distAlpha, enemyAlpha);
