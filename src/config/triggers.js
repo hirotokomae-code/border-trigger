@@ -192,8 +192,8 @@ export const TRIGGERS = {
       { id: 'step', label: '高速ステップ (STEP / 水平回避)', cost: 8 },
       { id: 'jump', label: '立体跳躍 (JUMP / 上空跳躍)', cost: 10 },
     ],
-    description: '光の六角足場を蹴って高速機動するトリガー（最大3スタック・2.3秒で1回復）。F/Rで「高速ステップ（水平回避・8ENG）」⇔「立体跳躍（上空跳躍・10ENG）」を切替でき、起動中はShiftでも即水平ステップ可能！',
-    tags: ['ステップ/跳躍2モード', '最大3スタック制', 'Shiftで即ステップ'],
+    description: '光の六角足場を蹴って高速機動するトリガー（最大3スタック・2.3秒で1回復）。F/Rで「高速ステップ（水平回避・8ENG）」⇔「立体跳躍（上空跳躍・10ENG）」を切替でき、起動中はShiftでも即水平ステップ可能。鉛弾の拘束・行動不能中でも使用可能！',
+    tags: ['ステップ/跳躍2モード', '最大3スタック制', '鉛弾拘束中でも使用可'],
   },
 
   meteora: {
@@ -412,10 +412,11 @@ export const TRIGGERS = {
     allowedHands: ['main', 'sub'],
     color: 0x6d28d9,
     trionCost: 0,
-    extraShooterCost: 5,
-    extraSniperCost: 10,
-    speedMult: 0.78,
-    homingTurnMult: 0.55,
+    extraShooterCost: 16,
+    extraSniperCost: 24,
+    speedMult: 0.38,
+    sniperProjectileSpeed: 24,
+    homingTurnMult: 0.45,
     chipDamage: 1,
     shooterStacks: 1,
     sniperStacks: 2,
@@ -424,8 +425,8 @@ export const TRIGGERS = {
     breakDamageThreshold: 35,
     purgeEnergyCost: 22,
     wallDamageMult: 0.08,
-    description: '原作準拠の連動オプション！シューター・スナイパーと同時選択（LINKED）すると弾が黒い「鉛弾」へ変化。ダメージ極小の代わりにシールド＆レイガストを完全貫通して黒い重りを付着させ、1〜2発で鈍足＋回避封じ、3発以上で移動不能にする。',
-    tags: ['シールド完全貫通', '射撃/狙撃LINKED', '重り付着・移動封じ'],
+    description: '原作準拠の連動オプション！シューター・スナイパーと同時選択（LINKED）すると弾が黒い「鉛弾」へ変化。追加ENG消費が非常に重く（射撃+16 / 狙撃+24ENG）、弾速も大幅に低下（-62%・狙撃も24m/sの超低速実体弾化）する代わりに、シールド＆レイガストを完全貫通して重りを付着させ敵の機動を封じる。',
+    tags: ['シールド完全貫通', '重消費+16/+24ENG', '超低速弾(-62%)'],
   },
 
   lightning: {
