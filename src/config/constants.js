@@ -307,7 +307,7 @@ export const PHYSICS = {
   EYE_HEIGHT: 1.52,
   TRION_LEAK_THRESHOLD: 0.30,
   TRION_LEAK_SPEED_MULT: 0.84,
-  RADAR_RANGE: 65,
+  RADAR_RANGE: 95,
 };
 
 export const TEAMS = {
