@@ -256,6 +256,8 @@ export const TRIGGERS = {
     damage: 78,
     range: 110,
     cooldown: 2.75,
+    mobilityMult: 0.45,
+    scopedMoveMult: 0.55,
     hipfireSpread: 0.19,
     closeRangePenaltyDist: 10.0,
     closeRangeMult: 0.72,
@@ -265,8 +267,8 @@ export const TRIGGERS = {
       { id: 'hip', label: '通常照準 (1.0x)', fov: 64 },
       { id: 'scope', label: '狙撃スコープ (2.4x)', fov: 26 },
     ],
-    description: '最大級の単発威力とシールド貫通を誇る重狙撃銃。腰撃ち時はエイムアシスト無効＆大きく拡散するため、スコープ覗き込み（ADS）で精密狙撃するのが基本。',
-    tags: ['単発78・高貫通', '腰撃ちアシスト無/拡散', 'スコープ時精密射撃'],
+    description: '最大級の単発威力とシールド貫通を誇る超重量狙撃銃。装備中は移動速度が大幅に低下（-55%／スコープ時-75%）し、腰撃ち時は照準非表示＆大きく拡散するため、移動時は他トリガーへ切り替えて立ち回るのが基本。',
+    tags: ['単発78・高貫通', '装備中移動-55%', '腰撃ち照準無/拡散'],
   },
 
   raygust: {
