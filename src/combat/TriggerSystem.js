@@ -295,6 +295,18 @@ export class TriggerSystem {
     const mantisReady = def.id === 'scorpion' && fighter.hasDualScorpionActive();
     const senkuHand = def.id === 'kogetsu' ? fighter.getSenkuLinkedHand() : null;
     const thrusterHand = def.id === 'raygust' ? fighter.getThrusterLinkedHand() : null;
+
+    // スコーピオン（片手）は連続攻撃専用：チャージ・強斬撃なしで押下／押しっぱなし中に即連撃！
+    if (def.rapidOnly && !mantisReady) {
+      fighter.charging[h.hand] = false;
+      fighter.chargeTime[h.hand] = 0;
+      fighter.chargeProgress[h.hand] = 0;
+      if (h.down) {
+        this._executeMeleeSlash(fighter, h.hand, def, false, allFighters, aimAssistEnabled);
+      }
+      return;
+    }
+
     const requiredCharge = mantisReady ? (def.mantisChargeTime || 0.42) : def.chargeTime;
 
     if (h.pressed) {
@@ -333,11 +345,11 @@ export class TriggerSystem {
         }
       }
 
-      // 3. 両手スコーピオン マンティス
+      // 3. 両手スコーピオン マンティス（スコーピオンは強斬撃なし・通常連撃のみ）
       if (mantisReady && isHeavy) {
         this._executeMantisSlash(fighter, h.hand, def, allFighters, aimAssistEnabled);
       } else {
-        this._executeMeleeSlash(fighter, h.hand, def, isHeavy, allFighters, aimAssistEnabled);
+        this._executeMeleeSlash(fighter, h.hand, def, def.rapidOnly ? false : isHeavy, allFighters, aimAssistEnabled);
       }
     }
   }
@@ -349,9 +361,9 @@ export class TriggerSystem {
     const cost = def.mantisCost || 16;
     if (!fighter.hasEnergy(cost)) {
       if (fighter.isPlayer && this.events) {
-        this.events.emit('banner', { text: `エネルギー不足で通常強斬撃（マンティス必要 ${cost} ENG）` });
+        this.events.emit('banner', { text: `エネルギー不足で通常連撃（マンティス必要 ${cost} ENG）` });
       }
-      this._executeMeleeSlash(fighter, hand, def, true, allFighters, aimAssistEnabled);
+      this._executeMeleeSlash(fighter, hand, def, false, allFighters, aimAssistEnabled);
       return;
     }
 
