@@ -259,11 +259,12 @@ export class Projectile {
       } else {
         effects.spawnHitSpark(wallHit.point, this.color, 4);
         if (!this.isVisualOnly && wallHit.solid && wallHit.solid.destructibleHp) {
-          const wallDmg = this.damage * this.wallDamageMult;
-          physics.damageSolid(wallHit.solid, wallDmg, scene, effects);
+          const wallDmg = this.isLeadBullet ? 1.5 : this.damage * this.wallDamageMult;
+          const collapsed = physics.damageSolid(wallHit.solid, wallDmg, scene, effects, wallHit.point);
+          if (collapsed && events) events.emit('sfx', { type: 'shieldBreak' });
           if (this.pvpCallbacks) {
             const idx = physics.solids.indexOf(wallHit.solid);
-            if (idx >= 0) this.pvpCallbacks.onWallDamage(idx, wallDmg);
+            if (idx >= 0) this.pvpCallbacks.onWallDamage(idx, wallDmg, wallHit.solid);
           }
         }
       }
@@ -297,7 +298,7 @@ export class Projectile {
     if (events) events.emit('sfx', { type: 'explosion' });
     if (this.isVisualOnly) return;
 
-    // 範囲内の破壊可能壁へ大ダメージ
+    // 範囲内の全障害物へ爆発ダメージ（レッドバレット連動時は極小）
     for (let sIdx = 0; sIdx < physics.solids.length; sIdx++) {
       const solid = physics.solids[sIdx];
       if (solid.destroyed || !solid.destructibleHp) continue;
@@ -306,10 +307,12 @@ export class Projectile {
       const sz = Math.max(solid.minZ, Math.min(center.z, solid.maxZ));
       const dist = Math.hypot(center.x - sx, center.y - sy, center.z - sz);
       if (dist <= this.blastRadius) {
-        const wallDmg = this.damage * this.wallDamageMult;
-        physics.damageSolid(solid, wallDmg, scene, effects);
+        const falloff = 1 - (dist / Math.max(0.1, this.blastRadius)) * 0.4;
+        const wallDmg = this.isLeadBullet ? 2 : this.damage * this.wallDamageMult * falloff;
+        const collapsed = physics.damageSolid(solid, wallDmg, scene, effects, new THREE.Vector3(sx, sy, sz));
+        if (collapsed && events) events.emit('sfx', { type: 'shieldBreak' });
         if (this.pvpCallbacks) {
-          this.pvpCallbacks.onWallDamage(sIdx, wallDmg);
+          this.pvpCallbacks.onWallDamage(sIdx, wallDmg, solid);
         }
       }
     }

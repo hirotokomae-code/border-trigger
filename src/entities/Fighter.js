@@ -792,7 +792,13 @@ export class Fighter {
     const scVal = s.sc ? 1 : 0;
     this.triggerModes.main.ibis = scVal;
     this.triggerModes.sub.ibis = scVal;
-    this.bagwormActive = Boolean(s.bw);
+    if (typeof s.bw !== 'undefined') {
+      this.bagwormActive = Boolean(s.bw);
+    } else {
+      this.bagwormActive =
+        this.getActiveTriggerId('main') === 'bagworm' ||
+        this.getActiveTriggerId('sub') === 'bagworm';
+    }
     this.chameleonActive = Boolean(s.ch);
     if (typeof s.shp === 'number') this.shieldHp = s.shp;
     if (typeof s.sb === 'number') this.shieldBrokenTimer = s.sb;
