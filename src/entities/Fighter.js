@@ -597,10 +597,15 @@ export class Fighter {
       }
     }
 
-    // 移動速度の算出（スコーピオン機動力補正 & トリオン漏出ペナルティ & 鉛弾重りデバフ）
+    // 移動速度の算出（スコーピオン機動力補正 & アイビス重量ペナルティ & トリオン漏出 & 鉛弾重りデバフ）
     let speed = this.derived.moveSpeed;
-    if (this.getActiveTriggerId('main') === 'scorpion' || this.getActiveTriggerId('sub') === 'scorpion') {
+    const activeMainId = this.getActiveTriggerId('main');
+    const activeSubId = this.getActiveTriggerId('sub');
+    if (activeMainId === 'scorpion' || activeSubId === 'scorpion') {
       speed *= getTriggerDef('scorpion').mobilityBonus;
+    }
+    if (activeMainId === 'ibis' || activeSubId === 'ibis') {
+      speed *= getTriggerDef('ibis').mobilityMult ?? 0.45;
     }
     if (this.trionLeak) {
       speed *= PHYSICS.TRION_LEAK_SPEED_MULT;
@@ -609,7 +614,12 @@ export class Fighter {
       speed *= 0.82;
     }
     if (this.isScoped()) {
-      speed *= this.getActiveSniperId() === 'lightning' ? 0.78 : 0.58;
+      const sniperId = this.getActiveSniperId();
+      if (sniperId === 'ibis') {
+        speed *= getTriggerDef('ibis').scopedMoveMult ?? 0.55;
+      } else {
+        speed *= sniperId === 'lightning' ? 0.78 : 0.58;
+      }
     }
     if (this.wireSpeedMult !== 1.0) {
       speed *= this.wireSpeedMult;
