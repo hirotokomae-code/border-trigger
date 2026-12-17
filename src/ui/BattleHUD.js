@@ -28,6 +28,9 @@ export class BattleHUD {
     this.elEnergyFill = document.getElementById('hud-energy-fill');
     this.elLeakWarn = document.getElementById('hud-trion-leak');
     this.elFullAttack = document.getElementById('hud-full-attack');
+    this.elLeadWarn = document.getElementById('hud-lead-warning');
+    this.elLeadText = document.getElementById('hud-lead-text');
+    this.elLeadFill = document.getElementById('hud-lead-fill');
 
     this.elCrosshair = document.getElementById('crosshair');
     this.elHitMarker = document.getElementById('hit-marker');
@@ -44,6 +47,7 @@ export class BattleHUD {
     this.elChargeFill = document.getElementById('charge-bar-fill');
     this.elBanner = document.getElementById('combat-status-banner');
     this.elFeed = document.getElementById('event-feed');
+    this.elPerfBadge = document.getElementById('hud-perf-badge');
 
     this.elPauseOverlay = document.getElementById('pause-overlay');
     this.btnResume = document.getElementById('btn-resume');
@@ -58,6 +62,53 @@ export class BattleHUD {
     this.comboDamage = 0;
     this.comboTimer = 0;
     this._projVec = new THREE.Vector3();
+
+    // ダメージ数値ポップアップ用DOMオブジェクトプール（20個を再利用しDOM生成・破棄スパイクを防止）
+    this._dmgPool = [];
+    this._dmgPoolCursor = 0;
+    if (this.elDamagePopupLayer) {
+      for (let i = 0; i < 20; i++) {
+        const el = document.createElement('div');
+        el.className = 'dmg-popup hidden';
+        this.elDamagePopupLayer.appendChild(el);
+        this._dmgPool.push({ el, timer: null });
+      }
+    }
+
+    this.perfVisible = this._loadPerfVisible();
+    this.setPerfVisible(this.perfVisible);
+  }
+
+  _loadPerfVisible() {
+    try {
+      const v = localStorage.getItem('border_trigger_show_perf');
+      if (v === '0') return false;
+    } catch {
+      // Ignore storage errors
+    }
+    return true;
+  }
+
+  setPerfVisible(visible) {
+    this.perfVisible = Boolean(visible);
+    try {
+      localStorage.setItem('border_trigger_show_perf', this.perfVisible ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
+    if (this.elPerfBadge) {
+      this.elPerfBadge.classList.toggle('hidden', !this.perfVisible);
+    }
+  }
+
+  updatePerfStats(fps, pingMs = null) {
+    if (!this.elPerfBadge || !this.perfVisible) return;
+    const safeFps = Math.max(1, Math.min(999, Math.round(fps || 0)));
+    const pingText = typeof pingMs === 'number' && pingMs >= 0 ? `${Math.round(pingMs)}ms` : 'LOCAL';
+    this.elPerfBadge.textContent = `${safeFps} FPS · ${pingText}`;
+    this.elPerfBadge.classList.toggle('perf-good', safeFps >= 50);
+    this.elPerfBadge.classList.toggle('perf-warn', safeFps >= 30 && safeFps < 50);
+    this.elPerfBadge.classList.toggle('perf-low', safeFps < 30);
   }
 
   show() {
@@ -78,7 +129,10 @@ export class BattleHUD {
     const wTag = extra.weatherName && extra.weatherName !== '通常視界 (CLEAR)' ? ` // ${extra.weatherName}` : '';
     this.elMapLabel.textContent = `${mapDef.enName}${wTag}`;
     this.elFeed.innerHTML = '';
-    if (this.elDamagePopupLayer) this.elDamagePopupLayer.innerHTML = '';
+    for (const slot of this._dmgPool) {
+      if (slot.timer) { clearTimeout(slot.timer); slot.timer = null; }
+      slot.el.className = 'dmg-popup hidden';
+    }
     this.comboHits = 0;
     this.comboDamage = 0;
     this.comboTimer = 0;
@@ -100,6 +154,7 @@ export class BattleHUD {
         el.className = 'palette-slot';
         el.dataset.index = String(i);
         el.innerHTML = `
+          <span class="slot-link-badge">LINKED</span>
           <span class="slot-key">[${keys[i]}]</span>
           <div class="slot-name">${def.shortName}</div>
           <div class="slot-type">${def.roleLabel}</div>
@@ -150,24 +205,32 @@ export class BattleHUD {
   }
 
   /**
-   * 3D命中座標をスクリーン座標へ投影してフローティングダメージ数値を表示
+   * 3D命中座標をスクリーン座標へ投影してフローティングダメージ数値を表示（DOMプール再利用）
    */
   spawnDamagePopup(worldPos, damage, blocked, camera) {
-    if (!this.elDamagePopupLayer || !camera || !worldPos) return;
+    if (!this._dmgPool.length || !camera || !worldPos) return;
     this._projVec.copy(worldPos).project(camera);
     if (this._projVec.z >= 1) return;
 
     const sx = (this._projVec.x * 0.5 + 0.5) * window.innerWidth + (Math.random() - 0.5) * 26;
     const sy = (-this._projVec.y * 0.5 + 0.5) * window.innerHeight + (Math.random() - 0.5) * 16;
 
-    const el = document.createElement('div');
+    const slot = this._dmgPool[this._dmgPoolCursor % this._dmgPool.length];
+    this._dmgPoolCursor++;
+    if (slot.timer) clearTimeout(slot.timer);
+
+    const el = slot.el;
     const isHeavy = damage >= 45;
+    el.className = 'dmg-popup hidden';
+    void el.offsetWidth;
     el.className = `dmg-popup ${blocked ? 'blocked' : isHeavy ? 'critical' : ''}`;
     el.textContent = blocked ? (damage > 0 ? `GUARD -${damage}` : 'GUARD') : `-${damage}`;
     el.style.left = `${sx}px`;
     el.style.top = `${sy}px`;
-    this.elDamagePopupLayer.appendChild(el);
-    setTimeout(() => el.remove(), 820);
+    slot.timer = setTimeout(() => {
+      el.className = 'dmg-popup hidden';
+      slot.timer = null;
+    }, 820);
   }
 
   registerComboHit(damage) {
@@ -253,9 +316,18 @@ export class BattleHUD {
     }
     this.elFullAttack.classList.toggle('hidden', !player.isFullAttackReady());
 
-    // ステップ・シールド・トリガーエネルギーゲージ
-    const stepReady = Math.max(0, 1 - player.stepCooldownTimer / player.derived.stepCooldown);
-    this.elStepFill.style.width = `${stepReady * 100}%`;
+    // 機動ゲージ（グラスホッパー起動時はスタック残量／スラスター連動時は冷却回復率／未装備時は0%）
+    let mobPct = 0;
+    const ghHand = player.getActiveGrasshopperHand ? player.getActiveGrasshopperHand() : null;
+    const thHand = player.getThrusterLinkedHand ? player.getThrusterLinkedHand() : null;
+    if (ghHand) {
+      mobPct = (player.grasshopperCharges / Math.max(1, player.grasshopperMaxCharges)) * 100;
+    } else if (thHand) {
+      const thDef = getTriggerDef('thruster');
+      const maxCd = (thDef.cooldown || 3.0) / Math.max(0.5, player.derived.reloadMult);
+      mobPct = Math.max(0, 1 - (player.cooldowns[thHand] || 0) / maxCd) * 100;
+    }
+    this.elStepFill.style.width = `${Math.max(0, Math.min(100, mobPct))}%`;
     const shieldBroken = player.shieldBrokenTimer > 0;
     const shieldPct = shieldBroken
       ? Math.max(0, (1 - player.shieldBrokenTimer / 3.5) * 100)
@@ -267,15 +339,44 @@ export class BattleHUD {
       this.elEnergyFill.style.width = `${energyPct}%`;
     }
 
-    // Main / Sub パレットハイライト
+    if (this.elLeadWarn) {
+      const bound = player.leadStacks > 0 && player.alive;
+      this.elLeadWarn.classList.toggle('hidden', !bound);
+      this.elLeadWarn.classList.toggle('heavy', player.leadStacks >= 3);
+      if (bound) {
+        const pctLead = Math.max(0, Math.min(100, (player.leadTimer / Math.max(0.1, player.leadMaxDuration || 8.5)) * 100));
+        if (this.elLeadText) {
+          this.elLeadText.textContent = player.leadStacks >= 3
+            ? `⚠ IMMOBILIZED / 鉛弾・重度拘束 (Lv.${player.leadStacks}) ${player.leadTimer.toFixed(1)}s`
+            : `⚠ HEAVY / LEAD BOUND (鉛弾拘束 Lv.${player.leadStacks}) ${player.leadTimer.toFixed(1)}s`;
+        }
+        if (this.elLeadFill) {
+          this.elLeadFill.style.width = `${pctLead}%`;
+        }
+      }
+    }
+
+    // Main / Sub パレットハイライト（弧月＋旋空 / レイガスト＋スラスター / 射撃・狙撃＋レッドバレット連動中はLINKED発光）
     const switching = player.switchLockTimer > 0;
-    this._updatePaletteHighlight(this.elMainPalette, player.activeMainSlot, switching);
-    this._updatePaletteHighlight(this.elSubPalette, player.activeSubSlot, switching);
+    const isLinked = Boolean(
+      (player.getSenkuLinkedHand && player.getSenkuLinkedHand()) ||
+      (player.getThrusterLinkedHand && player.getThrusterLinkedHand()) ||
+      (player.getLeadBulletLinkedHand && player.getLeadBulletLinkedHand())
+    );
+    const mainFlash = Boolean(player.optionFlashTimers && player.optionFlashTimers.main > 0);
+    const subFlash = Boolean(player.optionFlashTimers && player.optionFlashTimers.sub > 0);
+    this._updatePaletteHighlight(this.elMainPalette, player.activeMainSlot, switching, isLinked, mainFlash);
+    this._updatePaletteHighlight(this.elSubPalette, player.activeSubSlot, switching, isLinked, subFlash);
 
     this.elMainMode.textContent = this._describeMode(player, 'main');
     this.elSubMode.textContent = this._describeMode(player, 'sub');
+    const activeSniper = player.getActiveSniperId ? player.getActiveSniperId() : null;
+    const scoped = player.isScoped();
+    // スナイパー装備時の腰撃ち（非スコープ）およびスコープ覗き込み中は通常クロスヘアを非表示！
+    if (this.elCrosshair) {
+      this.elCrosshair.classList.toggle('hidden', Boolean(activeSniper));
+    }
     if (this.elScopeOverlay) {
-      const scoped = player.isScoped();
       this.elScopeOverlay.classList.toggle('hidden', !scoped);
       if (scoped) {
         const tag = this.elScopeOverlay.querySelector('.scope-tag');
@@ -333,11 +434,14 @@ export class BattleHUD {
     this.radar.render(player, fighters, physics, dt);
   }
 
-  _updatePaletteHighlight(container, activeIdx, switching) {
+  _updatePaletteHighlight(container, activeIdx, switching, isLinked = false, linkFlash = false) {
     const children = container.children;
     for (let i = 0; i < children.length; i++) {
-      children[i].classList.toggle('active', i === activeIdx);
-      children[i].classList.toggle('switching', switching && i === activeIdx);
+      const isAct = i === activeIdx;
+      children[i].classList.toggle('active', isAct);
+      children[i].classList.toggle('switching', switching && isAct);
+      children[i].classList.toggle('linked', isLinked && isAct);
+      children[i].classList.toggle('link-flash', linkFlash && isAct);
     }
   }
 
@@ -347,41 +451,63 @@ export class BattleHUD {
     const keyTag = hand === 'main' ? '[F]' : '[R]';
     const compactTag = player.isShieldCompact && player.isShieldCompact() && player.shieldHand === hand ? ' (射撃時縮小)' : '';
     if (id === 'raygust') {
-      const m = player.getRaygustMode();
+      const m = player.getRaygustMode(hand);
+      const thHand = player.getThrusterLinkedHand ? player.getThrusterLinkedHand() : null;
       if (m.id === 'shield' && player.shieldBrokenTimer > 0) {
         return `⚠ シールド破壊中 (再展開まで ${player.shieldBrokenTimer.toFixed(1)}s)`;
+      }
+      if (thHand) {
+        const thCd = player.cooldowns[thHand] || 0;
+        const thText = thCd > 0.05 ? `スラスター冷却(${thCd.toFixed(1)}s)` : 'Shift/強斬撃:スラスター突進(20ENG)';
+        return m.id === 'blade'
+          ? `LINKED ${keyTag} ブレード / ${thText}`
+          : `LINKED ${keyTag} シールド${compactTag} / ${thText}`;
       }
       return m.id === 'blade'
         ? `${keyTag} ブレード (短押し:連撃 / 長押し:強斬撃)`
         : `${keyTag} シールド (押下:高耐久物理盾)${compactTag}`;
     }
     if (id === 'thruster') {
-      return cd > 0.05
-        ? `スラスター冷却中 (${cd.toFixed(1)}s) / 消費20ENG`
+      const linked = Boolean(player.getThrusterLinkedHand && player.getThrusterLinkedHand());
+      if (cd > 0.05) {
+        return `${linked ? 'LINKED ' : ''}スラスター冷却中 (${cd.toFixed(1)}s) / 消費20ENG`;
+      }
+      return linked
+        ? 'LINKED【レイガスト連動】Shiftステップ／強斬撃で自動突進 (20ENG)'
         : '押下でジェット突進＆体当たり攻撃 (38DMG / 20ENG)';
     }
     if (id === 'shield') {
       if (player.shieldBrokenTimer > 0) {
         return `⚠ SHIELD BROKEN (再展開まで ${player.shieldBrokenTimer.toFixed(1)}s)`;
       }
-      return `${keyTag} ${player.getShieldMode().label}${compactTag}`;
+      return `${keyTag} ${player.getShieldMode(hand).label}${compactTag}`;
     }
     if (id === 'asteroid' || id === 'hound' || id === 'meteora' || id === 'viper' || id === 'ibis' || id === 'lightning' || id === 'egret') {
-      const m = player.getShooterMode(id);
+      const m = player.getShooterMode(id, hand);
+      const leadHand = player.getLeadBulletLinkedHand ? player.getLeadBulletLinkedHand() : null;
+      const isLead = Boolean(leadHand && leadHand !== hand);
+      const leadTag = isLead ? 'LINKED【鉛弾・盾貫通】' : '';
       if (id === 'viper') {
         if (player.charging[hand]) {
           const pct = Math.round(player.chargeProgress[hand] * 100);
-          return `${keyTag} ${m.label} / 変化度 ${pct}% (威力一定)`;
+          return `${leadTag}${keyTag} ${m.label} / 変化度 ${pct}% (威力一定)`;
         }
-        return `${keyTag} ${m.label} / 長押し:変化度調整(威力一定)`;
+        return `${leadTag}${keyTag} ${m.label} / 長押し:変化度調整`;
       }
       if (id === 'ibis' || id === 'lightning' || id === 'egret') {
-        const cost = getTriggerDef(id).trionCost;
+        const cost = getTriggerDef(id).trionCost + (isLead ? (getTriggerDef('lead_bullet').extraSniperCost || 10) : 0);
+        const adsHint = m.id === 'hip' ? '・腰撃ち照準無/拡散' : '・ADS精密射撃';
         return cd > 0.05
-          ? `${keyTag} ${m.label} / 装填中 ${cd.toFixed(1)}s (${cost}ENG)`
-          : `${keyTag} ${m.label} / 消費${cost}ENG`;
+          ? `${leadTag}${keyTag} ${m.label} / 装填中 ${cd.toFixed(1)}s (${cost}ENG)`
+          : `${leadTag}${keyTag} ${m.label}${adsHint} (${cost}ENG)`;
       }
-      return `${keyTag} ${m.label}`;
+      return isLead ? `${leadTag}${keyTag} ${m.label} (+5ENG)` : `${keyTag} ${m.label}`;
+    }
+    if (id === 'lead_bullet') {
+      const linked = Boolean(player.getLeadBulletLinkedHand && player.getLeadBulletLinkedHand());
+      return linked
+        ? 'LINKED【鉛弾稼働中】盾完全貫通・重り付着 (+5/+10ENG)'
+        : '射撃・狙撃トリガーと同時選択(LINKED)で鉛弾化！';
     }
     if (id === 'chameleon') {
       return player.chameleonActive
@@ -389,7 +515,7 @@ export class BattleHUD {
         : '押下で目視透明化（レーダーには映る / 8.0ENG/s）';
     }
     if (id === 'escudo') {
-      const m = player.getEscudoMode();
+      const m = player.getEscudoMode(hand);
       return cd > 0.05
         ? `${keyTag} ${m.label} / 冷却中 (${cd.toFixed(1)}s)`
         : `${keyTag} ${m.label} (耐久110・最大2枚・16ENG)`;
@@ -405,15 +531,32 @@ export class BattleHUD {
         : 'ステルス一時停止 (押下で起動 / 6.0ENG/s)';
     }
     if (id === 'grasshopper') {
-      return `残チャージ ${player.grasshopperCharges}/${player.grasshopperMaxCharges} (消費10ENG)`;
+      const m = player.getGrasshopperMode(hand);
+      return `${keyTag} ${m.label} / 残${player.grasshopperCharges}/${player.grasshopperMaxCharges} (${m.cost}ENG・Shift即ステップ)`;
     }
     if (id === 'senku') {
-      const synergy = player.hasKogetsuActive() ? '【弧月連動CD短縮】' : '';
-      return cd > 0.05
-        ? `旋空冷却中 (${cd.toFixed(1)}s) / 消費24ENG`
-        : `${synergy}押下で14.5m広範囲一閃 (消費24ENG)`;
+      const linked = Boolean(player.getSenkuLinkedHand && player.getSenkuLinkedHand());
+      if (cd > 0.05) {
+        return `${linked ? 'LINKED ' : ''}旋空冷却中 (${cd.toFixed(1)}s) / 消費24ENG`;
+      }
+      return linked
+        ? 'LINKED【弧月連動】弧月の長押しチャージで自動発動！(24ENG)'
+        : '押下で14.5m広範囲一閃 (消費24ENG / 弧月と連動可)';
     }
-    if (id === 'kogetsu') return '短押し:連撃 / 長押し:高威力斬撃';
+    if (id === 'kogetsu') {
+      const senkuHand = player.getSenkuLinkedHand ? player.getSenkuLinkedHand() : null;
+      if (senkuHand) {
+        const sCd = player.cooldowns[senkuHand] || 0;
+        if (player.charging[hand] && sCd <= 0) {
+          const pct = Math.round(player.chargeProgress[hand] * 100);
+          return pct >= 99 ? 'LINKED【旋空】発動OK！離して14.5m一閃 (24ENG)' : `LINKED 旋空チャージ ${pct}%...`;
+        }
+        return sCd > 0.05
+          ? `LINKED【旋空】冷却中 (${sCd.toFixed(1)}s) / 短押し:連撃`
+          : 'LINKED【旋空】短押し:連撃 / 長押し:旋空一閃 (24ENG)';
+      }
+      return '短押し:連撃 / 長押し:高威力斬撃';
+    }
     if (id === 'scorpion') {
       if (player.hasDualScorpionActive && player.hasDualScorpionActive()) {
         if (player.charging[hand]) {

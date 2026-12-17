@@ -9,6 +9,7 @@ import {
   GAME_MODES,
   WEATHER_MODES,
   AI_DIFFICULTIES,
+  CPU_PRESETS,
   computeDerivedStats,
 } from '../config/constants.js';
 import { TRIGGER_LIST, TRIGGERS, TRIGGER_CATEGORIES, getTriggerDef } from '../config/triggers.js';
@@ -20,7 +21,7 @@ const PICKER_CATEGORIES = [
   { id: 'shooter', label: '🔷 シューター',     match: (t) => t.category === TRIGGER_CATEGORIES.SHOOTER },
   { id: 'sniper',  label: '🎯 スナイパー',     match: (t) => t.category === TRIGGER_CATEGORIES.SNIPER },
   { id: 'defense', label: '🛡 防御・障壁',     match: (t) => t.category === TRIGGER_CATEGORIES.DEFENSE || t.id === 'escudo' || t.id === 'raygust' },
-  { id: 'option',  label: '✨ 隠密・機動・罠', match: (t) => t.id === 'bagworm' || t.id === 'chameleon' || t.id === 'grasshopper' || t.id === 'spider' },
+  { id: 'option',  label: '✨ 隠密・機動・罠・鉛弾', match: (t) => t.id === 'bagworm' || t.id === 'chameleon' || t.id === 'grasshopper' || t.id === 'spider' || t.id === 'lead_bullet' },
 ];
 
 function hexColor(num) {
@@ -42,6 +43,7 @@ function cloneConfig(cfg) {
     mapId: cfg.mapId,
     weatherId: cfg.weatherId || 'clear',
     difficultyId: cfg.difficultyId,
+    cpuPresetId: cfg.cpuPresetId || 'random',
   };
 }
 
@@ -63,6 +65,7 @@ export class SetupUI {
       mapId: 'cyber_arena',
       weatherId: 'clear',
       difficultyId: 'normal',
+      cpuPresetId: 'random',
     };
     this._loadSavedState();
 
@@ -83,6 +86,7 @@ export class SetupUI {
     this.elMapSelector = document.getElementById('map-selector');
     this.elWeatherSelector = document.getElementById('weather-selector');
     this.elDifficultySelector = document.getElementById('difficulty-selector');
+    this.elCpuPresetSelector = document.getElementById('cpu-preset-selector');
     this.elFooterSummary = document.getElementById('setup-footer-summary');
     this.btnSortie = document.getElementById('btn-sortie');
 
@@ -163,6 +167,9 @@ export class SetupUI {
       if (saved && AI_DIFFICULTIES.some((d) => d.id === saved.difficultyId)) {
         this.state.difficultyId = saved.difficultyId;
       }
+      if (saved && CPU_PRESETS.some((p) => p.id === saved.cpuPresetId)) {
+        this.state.cpuPresetId = saved.cpuPresetId;
+      }
     } catch {
       // Ignore storage errors
     }
@@ -194,7 +201,8 @@ export class SetupUI {
     const map = MAPS[this.state.mapId] || MAP_LIST[0];
     const weather = WEATHER_MODES.find((w) => w.id === this.state.weatherId) || WEATHER_MODES[0];
     const diff = AI_DIFFICULTIES.find((d) => d.id === this.state.difficultyId) || AI_DIFFICULTIES[1];
-    this.elFooterSummary.textContent = `${mode.name}  //  ${map.name} (${weather.id.toUpperCase()})  //  AI: ${diff.name}`;
+    const cpuP = CPU_PRESETS.find((p) => p.id === this.state.cpuPresetId) || CPU_PRESETS[0];
+    this.elFooterSummary.textContent = `${mode.name}  //  ${map.name} (${weather.id.toUpperCase()})  //  CPU: ${diff.name} / ${cpuP.name}`;
   }
 
   _init() {
@@ -242,6 +250,7 @@ export class SetupUI {
     this._renderMaps();
     this._renderWeathers();
     this._renderDifficulties();
+    this._renderCpuPresets();
     this._updateFooterSummary();
     this._showTriggerInfo(this.state.loadout.main[0]);
   }
@@ -671,6 +680,27 @@ export class SetupUI {
     }
   }
 
+  _renderCpuPresets() {
+    if (!this.elCpuPresetSelector) return;
+    this.elCpuPresetSelector.innerHTML = '';
+    for (const preset of CPU_PRESETS) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = `select-card ${this.state.cpuPresetId === preset.id ? 'selected' : ''}`;
+      card.dataset.cpuPreset = preset.id;
+      card.innerHTML = `
+        <div class="select-card-title">${preset.name}</div>
+        <div class="select-card-sub">${preset.desc}</div>
+      `;
+      card.addEventListener('click', () => {
+        this.state.cpuPresetId = preset.id;
+        this._renderCpuPresets();
+        this._saveState();
+      });
+      this.elCpuPresetSelector.appendChild(card);
+    }
+  }
+
   _syncLoadoutFromDom() {
     const mainEls = this.elMainSlots.querySelectorAll('[data-trigger-id]');
     const subEls = this.elSubSlots.querySelectorAll('[data-trigger-id]');
@@ -694,6 +724,7 @@ export class SetupUI {
     this._renderMaps();
     this._renderWeathers();
     this._renderDifficulties();
+    this._renderCpuPresets();
     this._saveState(true);
   }
 
