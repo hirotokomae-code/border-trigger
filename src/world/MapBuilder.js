@@ -49,12 +49,12 @@ export class MapBuilder {
     group.add(hemi);
 
     const sun = new THREE.DirectionalLight(mapDef.dirLight, mapDef.dirIntensity * 1.25 * lightScale);
-    sun.position.set(34, 62, 28);
+    sun.position.set(44, 78, 36);
     sun.castShadow = !isBlackout;
-    // 静的ベイク影を 512x512 に最適化（初期1フレームのみ描画し、実行時GPUコストゼロ）
+    // 静的ベイク影を 512x512 に最適化（初期1フレームおよび大型建物崩壊時のみ更新し、実行時GPUコストゼロ）
     sun.shadow.mapSize.set(512, 512);
     sun.shadow.camera.near = 10;
-    sun.shadow.camera.far = 160;
+    sun.shadow.camera.far = 220;
     const sc = mapDef.size * 0.62;
     sun.shadow.camera.left = -sc;
     sun.shadow.camera.right = sc;
@@ -162,95 +162,71 @@ export class MapBuilder {
     }
 
     // =========================================================
-    // 4. 遮蔽物・建物・破壊可能ブロックの構築
+    // 4. 遮蔽物・建物・全破壊可能ブロックの構築（未損傷時は共有マテリアルで軽量描画）
     // =========================================================
     const hazardTex = ProceduralTextures.destructibleBarrier();
     const buildingTexA = ProceduralTextures.buildingFacade('#7dd3fc');
     const buildingTexB = ProceduralTextures.buildingFacade('#fde68a');
     const sharedBldgMatA = new THREE.MeshLambertMaterial({ map: buildingTexA });
     const sharedBldgMatB = new THREE.MeshLambertMaterial({ map: buildingTexB });
-    const roofBeaconMats = [];
-    // 建築ディテール用の軽量共有マテリアル＋結合バッファ（約100ドローコール→4ドローコールへ激減！）
-    const hvacMat = new THREE.MeshLambertMaterial({ color: 0x475569 });
-    const railMat = new THREE.MeshLambertMaterial({ color: 0x64748b });
-    const accentGlowMat = new THREE.MeshBasicMaterial({
-      color: mapDef.id === 'cyber_arena' ? 0x38e8ff : mapDef.id === 'shopping_mall' ? 0x34f5a8 : 0x7dd3fc,
+    const sharedHazardMat = new THREE.MeshLambertMaterial({
+      map: hazardTex,
+      color: mapDef.id === 'cyber_arena' ? 0x5bd9ff : 0xd4d9e2,
+      emissive: new THREE.Color(mapDef.id === 'cyber_arena' ? 0x0a4a5e : 0x3b1f06),
+      emissiveIntensity: 0.28,
     });
-    const coverCapMat = new THREE.MeshLambertMaterial({
-      color: mapDef.id === 'cyber_arena' ? 0x0e2a47 : 0x263447,
-    });
-    const mergedRailSpecs = [];
-    const mergedGlowSpecs = [];
-    const mergedCapSpecs = [];
-    const mergedHvacSpecs = [];
+    const sharedColorMats = new Map();
+    const sharedEdgeMats = new Map();
+    const getSharedColorMat = (hex) => {
+      let m = sharedColorMats.get(hex);
+      if (!m) {
+        m = new THREE.MeshLambertMaterial({ color: hex });
+        sharedColorMats.set(hex, m);
+      }
+      return m;
+    };
+    const getSharedEdgeMat = (hex, isHazard) => {
+      const key = `${hex}_${isHazard ? 1 : 0}`;
+      let m = sharedEdgeMats.get(key);
+      if (!m) {
+        m = new THREE.LineBasicMaterial({
+          color: hex,
+          transparent: true,
+          opacity: isHazard ? 0.92 : 0.76,
+        });
+        sharedEdgeMats.set(key, m);
+      }
+      return m;
+    };
 
     mapDef.solids.forEach((s, idx) => {
       const geo = new THREE.BoxGeometry(s.w, s.h, s.d);
-      let mat;
+      const vol = s.w * s.h * s.d;
+      const tier = s.tier || (vol <= 28 && s.h <= 2.5 ? 'small' : vol > 140 && s.h >= 4.2 ? 'large' : 'medium');
+      const hp = s.destructibleHp || (tier === 'small' ? 65 : tier === 'large' ? 300 : 165);
+      const isHazard = Boolean(s.hazard);
 
-      if (s.destructibleHp) {
-        mat = new THREE.MeshLambertMaterial({
-          map: hazardTex,
-          color: mapDef.id === 'cyber_arena' ? 0x5bd9ff : 0xd4d9e2,
-          emissive: new THREE.Color(mapDef.id === 'cyber_arena' ? 0x0a4a5e : 0x3b1f06),
-          emissiveIntensity: 0.32,
-        });
+      let mat;
+      if (isHazard) {
+        mat = sharedHazardMat;
       } else if (mapDef.id === 'urban_city' && s.h >= 3.2) {
         mat = idx % 2 === 0 ? sharedBldgMatA : sharedBldgMatB;
       } else {
-        mat = new THREE.MeshLambertMaterial({
-          color: s.color,
-        });
+        mat = getSharedColorMat(s.color);
       }
 
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.set(s.x, s.y, s.z);
-      // 大型建物のみ静的シャドウを落とし、壁面の影受けはオフにしてフラグメント負荷を削減
-      mesh.castShadow = !s.destructibleHp && s.h >= 2.5;
+      // 60FPS維持のため大型高層建物のみ静的ベイク影を落とし、中・小型障害物はcastShadowオフ
+      mesh.castShadow = s.h >= 5.0;
       mesh.receiveShadow = false;
       group.add(mesh);
 
       let edgeMesh = null;
       if (s.edge) {
-        const edgeMat = new THREE.LineBasicMaterial({
-          color: s.edge,
-          transparent: true,
-          opacity: s.destructibleHp ? 0.95 : 0.78,
-        });
-        edgeMesh = new THREE.LineSegments(new THREE.EdgesGeometry(geo), edgeMat);
+        edgeMesh = new THREE.LineSegments(new THREE.EdgesGeometry(geo), getSharedEdgeMat(s.edge, isHazard));
         edgeMesh.position.copy(mesh.position);
         group.add(edgeMesh);
-      }
-
-      // 建築物・遮蔽物の3Dディテール（結合配列に収集し、最後に1ドローコールずつへ統合！）
-      if (!s.destructibleHp) {
-        const roofY = s.y + s.h * 0.5;
-        if (s.h >= 3.5 && (s.w >= 4.5 || s.d >= 4.5)) {
-          const railH = 0.34;
-          const railT = 0.14;
-          mergedRailSpecs.push(
-            { x: s.x, y: roofY + railH * 0.5, z: s.z - s.d * 0.5 + railT * 0.5, w: s.w + 0.08, h: railH, d: railT },
-            { x: s.x, y: roofY + railH * 0.5, z: s.z + s.d * 0.5 - railT * 0.5, w: s.w + 0.08, h: railH, d: railT },
-            { x: s.x - s.w * 0.5 + railT * 0.5, y: roofY + railH * 0.5, z: s.z, w: railT, h: railH, d: Math.max(0.5, s.d - 0.1) },
-            { x: s.x + s.w * 0.5 - railT * 0.5, y: roofY + railH * 0.5, z: s.z, w: railT, h: railH, d: Math.max(0.5, s.d - 0.1) }
-          );
-          mergedGlowSpecs.push({ x: s.x, y: roofY - 0.22, z: s.z, w: s.w + 0.12, h: 0.12, d: s.d + 0.12 });
-
-          if (s.w >= 7.0 && s.d >= 6.0) {
-            mergedHvacSpecs.push(
-              { x: s.x - s.w * 0.24, y: roofY + 0.44, z: s.z - s.d * 0.2, w: 2.1, h: 0.88, d: 1.6 },
-              { x: s.x + s.w * 0.34, y: roofY + 1.4, z: s.z + s.d * 0.3, w: 0.09, h: 2.8, d: 0.09 }
-            );
-            const beaconMat = new THREE.MeshBasicMaterial({ color: 0xff3b5c });
-            const beacon = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.22, 0.22), beaconMat);
-            beacon.position.set(s.x + s.w * 0.34, roofY + 2.85, s.z + s.d * 0.3);
-            group.add(beacon);
-            roofBeaconMats.push({ mat: beaconMat, offset: idx * 0.9 });
-          }
-        } else if (s.h >= 1.2 && s.h < 3.5 && (s.w >= 2.2 || s.d >= 2.2)) {
-          mergedCapSpecs.push({ x: s.x, y: roofY + 0.04, z: s.z, w: s.w + 0.12, h: 0.16, d: s.d + 0.12 });
-          mergedGlowSpecs.push({ x: s.x, y: roofY - 0.18, z: s.z, w: s.w + 0.14, h: 0.06, d: s.d + 0.14 });
-        }
       }
 
       physics.addSolid({
@@ -258,6 +234,9 @@ export class MapBuilder {
         x: s.x,
         y: s.y,
         z: s.z,
+        baseX: s.x,
+        baseY: s.y,
+        baseZ: s.z,
         w: s.w,
         h: s.h,
         d: s.d,
@@ -268,28 +247,17 @@ export class MapBuilder {
         minZ: s.z - s.d / 2,
         maxZ: s.z + s.d / 2,
         color: s.color,
-        destructibleHp: s.destructibleHp || 0,
-        maxHp: s.destructibleHp || 0,
+        tier,
+        destructibleHp: hp,
+        maxHp: hp,
         destroyed: false,
+        shakeTimer: 0,
+        shakeAmp: 0,
+        _matCloned: false,
         mesh,
         edgeMesh,
       });
     });
-
-    // 収集した静的建築ディテールをマテリアル別に1メッシュへ一括結合（ドローコール大幅削減）
-    this._addMergedBoxes(group, mergedRailSpecs, railMat);
-    this._addMergedBoxes(group, mergedGlowSpecs, accentGlowMat);
-    this._addMergedBoxes(group, mergedCapSpecs, coverCapMat);
-    this._addMergedBoxes(group, mergedHvacSpecs, hvacMat);
-
-    if (roofBeaconMats.length > 0) {
-      animatedProps.push((_dt, elapsed) => {
-        for (const b of roofBeaconMats) {
-          const on = Math.sin(elapsed * 3.0 + b.offset) > 0.15;
-          b.mat.color.setHex(on ? 0xff3b5c : 0x3a0f18);
-        }
-      });
-    }
 
     // =========================================================
     // 5. マップ固有の環境ディテール・ランドマーク演出
@@ -392,7 +360,7 @@ export class MapBuilder {
       `,
     });
 
-    const dome = new THREE.Mesh(new THREE.SphereGeometry(185, 24, 16), skyMat);
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(260, 24, 16), skyMat);
     animatedProps.push((_dt, elapsed) => {
       skyMat.uniforms.uTime.value = elapsed;
     });
@@ -445,7 +413,7 @@ export class MapBuilder {
       })
     );
     emblemMesh.rotation.x = -Math.PI / 2;
-    emblemMesh.position.set(0, 1.54, 0);
+    emblemMesh.position.set(0, 0.04, 0);
     group.add(emblemMesh);
 
     // 外周デジタル観客席＆壁面ホログラムエンブレム
@@ -499,8 +467,8 @@ export class MapBuilder {
       group.add(drone);
 
       const baseAngle = (i * Math.PI) / 2;
-      const radius = 25 + (i % 2) * 7;
-      const height = 11.5 + (i % 2) * 3.5;
+      const radius = half * 0.56 + (i % 2) * 9;
+      const height = 13.0 + (i % 2) * 3.5;
 
       animatedProps.push((dt, elapsed) => {
         const a = baseAngle + elapsed * 0.24 * (i % 2 === 0 ? 1 : -1);
@@ -523,17 +491,21 @@ export class MapBuilder {
     const whiteRoadSpecs = [];
     const yellowRoadSpecs = [];
 
+    const half = mapDef.size / 2;
+    const roadLen = Math.max(36, half - 14);
+    const roadSeg = roadLen * 0.5 + 9.5;
     for (const side of [-4.2, 4.2]) {
-      for (const seg of [-28, 28]) {
-        whiteRoadSpecs.push({ x: side, y: 0.032, z: seg, w: 0.18, h: 0.02, d: 34 });
-        whiteRoadSpecs.push({ x: seg, y: 0.032, z: side, w: 34, h: 0.02, d: 0.18 });
+      for (const seg of [-roadSeg, roadSeg]) {
+        whiteRoadSpecs.push({ x: side, y: 0.032, z: seg, w: 0.18, h: 0.02, d: roadLen });
+        whiteRoadSpecs.push({ x: seg, y: 0.032, z: side, w: roadLen, h: 0.02, d: 0.18 });
       }
     }
-    for (let z = -42; z <= 42; z += 5.5) {
+    const dashMax = half - 6;
+    for (let z = -dashMax; z <= dashMax; z += 5.5) {
       if (Math.abs(z) < 9.5) continue;
       whiteRoadSpecs.push({ x: 0, y: 0.032, z, w: 0.24, h: 0.02, d: 2.6 });
     }
-    for (let x = -42; x <= 42; x += 5.5) {
+    for (let x = -dashMax; x <= dashMax; x += 5.5) {
       if (Math.abs(x) < 9.5) continue;
       yellowRoadSpecs.push({ x, y: 0.032, z: 0, w: 2.6, h: 0.02, d: 0.24 });
     }
@@ -561,8 +533,8 @@ export class MapBuilder {
       blending: THREE.AdditiveBlending,
     });
     const lampPositions = [
-      [-6.2, 18], [6.2, 18], [-6.2, -18], [6.2, -18],
-      [-28, 6.2], [28, -6.2],
+      [-6.2, 22], [6.2, 22], [-6.2, -22], [6.2, -22],
+      [-6.2, 46], [6.2, -46], [-38, 6.2], [38, -6.2],
     ];
     const poleSpecs = [];
     const headSpecs = [];
@@ -626,16 +598,16 @@ export class MapBuilder {
       }
     });
 
-    // 3. ネオン看板（建物側面）
+    // 3. 外周エリアの大型ネオン看板（破壊対象建物へ貼らず外周境界付近へ配置して宙浮き防止）
     const signs = [
-      { text: '三門防衛線', bg: '#081829', fg: '#38e8ff', pos: [-13.9, 4.4, -14], ry: Math.PI / 2 },
-      { text: 'TRION LAB', bg: '#180c2e', fg: '#c084fc', pos: [13.9, 4.4, 14], ry: -Math.PI / 2 },
-      { text: 'BORDER CAFE', bg: '#261408', fg: '#ffb84d', pos: [22, 3.3, -12.9], ry: 0 },
-      { text: 'MIKADO 24H', bg: '#07241c', fg: '#34f5a8', pos: [-22, 3.3, 12.9], ry: Math.PI },
+      { text: '三門防衛線', bg: '#081829', fg: '#38e8ff', pos: [0, 8.2, -half + 0.6], ry: 0 },
+      { text: 'TRION AREA', bg: '#180c2e', fg: '#c084fc', pos: [0, 8.2, half - 0.6], ry: Math.PI },
+      { text: 'BORDER ZONE', bg: '#261408', fg: '#ffb84d', pos: [-half + 0.6, 8.2, 0], ry: Math.PI / 2 },
+      { text: 'MIKADO CITY', bg: '#07241c', fg: '#34f5a8', pos: [half - 0.6, 8.2, 0], ry: -Math.PI / 2 },
     ];
     for (const sg of signs) {
       const mesh = new THREE.Mesh(
-        new THREE.PlaneGeometry(4.4, 1.65),
+        new THREE.PlaneGeometry(7.2, 2.4),
         new THREE.MeshBasicMaterial({ map: ProceduralTextures.neonSign(sg.text, sg.bg, sg.fg) })
       );
       mesh.position.set(...sg.pos);
@@ -643,9 +615,9 @@ export class MapBuilder {
       group.add(mesh);
     }
 
-    // 4. 遠景ランドマーク：巨大ボーダー本部ビル（三門市象徴！）
+    // 4. 遠景ランドマーク：巨大ボーダー本部ビル（拡張エリア外へ配置）
     const hqGroup = new THREE.Group();
-    hqGroup.position.set(0, 0, -92);
+    hqGroup.position.set(0, 0, -(half + 48));
 
     const hqMat = new THREE.MeshStandardMaterial({
       color: 0x162235,
@@ -672,15 +644,15 @@ export class MapBuilder {
     hqGroup.add(baseTower, midTower, spire, topRing);
     group.add(hqGroup);
 
-    // 周囲の遠景シルエットビル群
-    const bgMat = new THREE.MeshStandardMaterial({ color: 0x131c2b, roughness: 0.8 });
+    // 周囲の遠景シルエットビル群（拡張後の外周からさらに外側へ配置）
+    const bgMat = new THREE.MeshLambertMaterial({ color: 0x131c2b });
     const bgSpecs = [
-      [-68, 22, -72, 18, 44, 18],
-      [66, 26, -74, 20, 52, 18],
-      [-76, 18, 20, 16, 36, 22],
-      [76, 20, 26, 16, 40, 20],
-      [-50, 16, 78, 22, 32, 16],
-      [52, 20, 78, 20, 40, 18],
+      [-(half + 26), 22, -(half + 28), 18, 44, 18],
+      [half + 24, 26, -(half + 30), 20, 52, 18],
+      [-(half + 32), 18, 22, 16, 36, 22],
+      [half + 32, 20, 28, 16, 40, 20],
+      [-56, 16, half + 32, 22, 32, 16],
+      [58, 20, half + 32, 20, 40, 18],
     ];
     for (const [x, y, z, w, h, d] of bgSpecs) {
       const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), bgMat);
@@ -736,121 +708,84 @@ export class MapBuilder {
    * ショッピングモール（MIKADO MALL）の屋内吹き抜けアーチ・天井ネオン梁・ホログラム店舗看板
    */
   static _addShoppingMallDetails(group, mapDef, animatedProps) {
-    const beamMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.65, roughness: 0.35 });
+    const half = mapDef.size / 2;
+    const beamMat = new THREE.MeshLambertMaterial({ color: 0x1e293b });
     const neonMat = new THREE.MeshBasicMaterial({ color: 0x38e8ff });
     const warmMat = new THREE.MeshBasicMaterial({ color: 0xfde68a });
 
-    // 吹き抜け天井の鉄骨アーチ＆ネオン照明ライン
-    for (let z = -30; z <= 30; z += 15) {
-      const beam = new THREE.Mesh(new THREE.BoxGeometry(74, 0.7, 0.9), beamMat);
-      beam.position.set(0, 12.6, z);
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(66, 0.14, 0.24), z === 0 ? neonMat : warmMat);
-      strip.position.set(0, 12.15, z);
-      group.add(beam, strip);
+    // 吹き抜け天井の鉄骨アーチ＆ネオン照明ライン（拡張幅対応・結合軽量化）
+    const beamSpecs = [];
+    const neonSpecs = [];
+    const warmSpecs = [];
+    for (let z = -42; z <= 42; z += 21) {
+      beamSpecs.push({ x: 0, y: 14.4, z, w: mapDef.size - 10, h: 0.7, d: 0.9 });
+      (z === 0 ? neonSpecs : warmSpecs).push({ x: 0, y: 13.95, z, w: mapDef.size - 18, h: 0.14, d: 0.24 });
     }
-
-    // 2階回廊のガラス手すり（吹き抜け内側）
-    const railMat = new THREE.MeshBasicMaterial({
-      color: 0x38d9ff,
-      transparent: true,
-      opacity: 0.28,
-      side: THREE.DoubleSide,
-    });
-    const railSpecs = [
-      { x: 0, z: -27.1, w: 54, d: 0.12 },
-      { x: 0, z: 27.1,  w: 54, d: 0.12 },
-      { x: -27.1, z: 0, w: 0.12, d: 54 },
-      { x: 27.1,  z: 0, w: 0.12, d: 54 },
-    ];
-    for (const r of railSpecs) {
-      const glass = new THREE.Mesh(new THREE.BoxGeometry(r.w, 1.0, r.d), railMat);
-      glass.position.set(r.x, 4.8, r.z);
-      group.add(glass);
-    }
+    this._addMergedBoxes(group, beamSpecs, beamMat);
+    this._addMergedBoxes(group, neonSpecs, neonMat);
+    this._addMergedBoxes(group, warmSpecs, warmMat);
 
     // 中央アトリウム上空の回転ホログラムリング
     const atriumRing = new THREE.Mesh(
-      new THREE.TorusGeometry(6.8, 0.12, 8, 36),
+      new THREE.TorusGeometry(7.8, 0.12, 8, 36),
       new THREE.MeshBasicMaterial({ color: 0x38d9ff, transparent: true, opacity: 0.75 })
     );
     atriumRing.rotation.x = Math.PI / 2;
-    atriumRing.position.set(0, 8.8, 0);
+    atriumRing.position.set(0, 10.2, 0);
     group.add(atriumRing);
 
-    // 店舗ネオン看板
+    // 外周壁の店舗ネオン看板
     const signColors = [0x38e8ff, 0x34f5a8, 0xf59e0b, 0xf43f5e];
     const signCoords = [
-      { x: -38, z: -18, ry: Math.PI / 2 },
-      { x: -38, z: 18,  ry: Math.PI / 2 },
-      { x: 38,  z: -18, ry: -Math.PI / 2 },
-      { x: 38,  z: 18,  ry: -Math.PI / 2 },
+      { x: -(half - 1.2), z: -24, ry: Math.PI / 2 },
+      { x: -(half - 1.2), z: 24,  ry: Math.PI / 2 },
+      { x: half - 1.2,    z: -24, ry: -Math.PI / 2 },
+      { x: half - 1.2,    z: 24,  ry: -Math.PI / 2 },
     ];
     signCoords.forEach((sc, idx) => {
       const sign = new THREE.Mesh(
-        new THREE.BoxGeometry(8.5, 1.6, 0.25),
+        new THREE.BoxGeometry(9.5, 1.8, 0.25),
         new THREE.MeshBasicMaterial({ color: signColors[idx % signColors.length] })
       );
-      sign.position.set(sc.x, 7.6, sc.z);
+      sign.position.set(sc.x, 8.6, sc.z);
       sign.rotation.y = sc.ry;
       group.add(sign);
     });
 
     animatedProps.push((dt, elapsed) => {
       atriumRing.rotation.z += dt * 0.6;
-      atriumRing.position.y = 8.8 + Math.sin(elapsed * 1.8) * 0.35;
+      atriumRing.position.y = 10.2 + Math.sin(elapsed * 1.8) * 0.35;
     });
   }
 
   /**
-   * 三門市・河川敷＆大橋（MIKADO RIVERBANK）の水面帯・橋梁アーチ・河川敷街灯
+   * 三門市・河川敷＆大橋（MIKADO RIVERBANK）の水面帯・河川敷街灯（橋面破壊時の宙浮き防止）
    */
   static _addRiverbankDetails(group, mapDef, animatedProps) {
     // 河川敷中央を東西に流れる夜の水面ストリップ（視覚演出）
-    const waterMat = new THREE.MeshStandardMaterial({
+    const waterMat = new THREE.MeshLambertMaterial({
       color: 0x0b2a4a,
       emissive: new THREE.Color(0x0a3d66),
       emissiveIntensity: 0.45,
-      roughness: 0.16,
-      metalness: 0.78,
     });
-    const riverStrip = new THREE.Mesh(new THREE.PlaneGeometry(mapDef.size - 2, 16), waterMat);
+    const riverStrip = new THREE.Mesh(new THREE.PlaneGeometry(mapDef.size - 2, 18), waterMat);
     riverStrip.rotation.x = -Math.PI / 2;
     riverStrip.position.set(0, 0.03, 0);
     group.add(riverStrip);
 
-    // 三門大橋のトラスアーチ＆ケーブル装飾（東西60m）
-    const archMat = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.7, roughness: 0.28 });
-    const bridgeGlowMat = new THREE.MeshBasicMaterial({ color: 0x38d9ff });
-    for (const zSide of [-5.3, 5.3]) {
-      // 橋上ガードレール＋発光ライン
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(60, 0.9, 0.22), archMat);
-      rail.position.set(0, 6.0, zSide);
-      const glow = new THREE.Mesh(new THREE.BoxGeometry(60, 0.12, 0.26), bridgeGlowMat);
-      glow.position.set(0, 6.45, zSide);
-      group.add(rail, glow);
-
-      // 主塔2基
-      for (const tx of [-18, 18]) {
-        const pylon = new THREE.Mesh(new THREE.BoxGeometry(0.9, 10.5, 0.9), archMat);
-        pylon.position.set(tx, 10.2, zSide);
-        const topLight = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 8), new THREE.MeshBasicMaterial({ color: 0xfde68a }));
-        topLight.position.set(tx, 15.6, zSide);
-        group.add(pylon, topLight);
-      }
-    }
-
-    // 河川敷の街灯
-    const poleMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.65, roughness: 0.35 });
+    // 河川敷の街灯（結合軽量化・60FPS維持）
+    const poleMat = new THREE.MeshLambertMaterial({ color: 0x334155 });
     const lampMat = new THREE.MeshBasicMaterial({ color: 0xfff3c4 });
-    for (const lx of [-28, 0, 28]) {
-      for (const lz of [-28, 28]) {
-        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, 6.8, 8), poleMat);
-        pole.position.set(lx, 3.4, lz);
-        const lamp = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.24, 0.42), lampMat);
-        lamp.position.set(lx, 6.8, lz);
-        group.add(pole, lamp);
+    const poleSpecs = [];
+    const lampSpecs = [];
+    for (const lx of [-42, 0, 42]) {
+      for (const lz of [-44, 44]) {
+        poleSpecs.push({ x: lx, y: 3.4, z: lz, w: 0.24, h: 6.8, d: 0.24 });
+        lampSpecs.push({ x: lx, y: 6.8, z: lz, w: 1.1, h: 0.24, d: 0.42 });
       }
     }
+    this._addMergedBoxes(group, poleSpecs, poleMat);
+    this._addMergedBoxes(group, lampSpecs, lampMat);
 
     animatedProps.push((_dt, elapsed) => {
       waterMat.emissiveIntensity = 0.38 + Math.sin(elapsed * 2.1) * 0.1;

@@ -25,10 +25,10 @@ export class EffectsManager {
     }
     this._lightCursor = 0;
 
-    // 高頻度パーティクル（火花・斬撃粒子・トレイル・鉛弾破片・トリオン漏れ等）用オブジェクトプール（160体）
+    // 高頻度パーティクル（火花・斬撃粒子・トレイル・鉛弾破片・瓦礫デブリ・爆煙等）用オブジェクトプール（220体）
     // 都度 new Mesh / new Material / scene.add-remove を行わず GC スパイクを完全防止
     this.cubePool = [];
-    for (let i = 0; i < 160; i++) {
+    for (let i = 0; i < 220; i++) {
       const mat = new THREE.MeshBasicMaterial({
         color: 0xffffff,
         transparent: true,
@@ -930,29 +930,93 @@ export class EffectsManager {
   }
 
   /**
-   * 破壊可能な遮蔽物が崩れるデブリ演出（オブジェクトプール利用）
+   * 障害物被弾時の軽量破片チップ＆火花（オブジェクトプール利用）
    */
-  spawnWallShatter(center, color = 0x94a3b8) {
+  spawnWallHitChips(pos, color = 0x94a3b8) {
     const tmp = new THREE.Vector3();
-    for (let i = 0; i < 18; i++) {
+    for (let i = 0; i < 3; i++) {
       tmp.set(
-        center.x + (Math.random() - 0.5) * 2.2,
-        center.y + (Math.random() - 0.5) * 1.6,
-        center.z + (Math.random() - 0.5) * 2.2
+        pos.x + (Math.random() - 0.5) * 0.5,
+        pos.y + (Math.random() - 0.5) * 0.5,
+        pos.z + (Math.random() - 0.5) * 0.5
       );
-      this._spawnPooledCube(tmp, color, {
-        life: 0.85 + Math.random() * 0.35,
-        scale: 2.2 + Math.random() * 1.5,
-        emissiveBoost: 1.15,
-        gravity: 20,
-        vx: (Math.random() - 0.5) * 13,
-        vy: 3.5 + Math.random() * 8.5,
-        vz: (Math.random() - 0.5) * 13,
-        rotX: 6,
-        rotY: 5,
+      this._spawnPooledCube(tmp, i === 0 ? 0xff9b3d : color, {
+        life: 0.34 + Math.random() * 0.18,
+        scale: i === 0 ? 0.65 : 1.05,
+        emissiveBoost: i === 0 ? 1.5 : 0.95,
+        gravity: 18,
+        vx: (Math.random() - 0.5) * 7.5,
+        vy: 2.2 + Math.random() * 4.2,
+        vz: (Math.random() - 0.5) * 7.5,
+        rotX: 9,
+        rotY: 8,
+        shrink: true,
+        bounceFloor: true,
+        opacity: 0.92,
+      });
+    }
+  }
+
+  /**
+   * 破壊可能な遮蔽物・建物が崩壊する軽量デブリ＆爆煙演出（完全オブジェクトプール利用）
+   */
+  spawnWallShatter(center, color = 0x94a3b8, w = 3, h = 2.5, d = 2, tier = 'medium') {
+    const tmp = new THREE.Vector3();
+    const isLarge = tier === 'large' || h >= 4.5 || Math.max(w, d) >= 9;
+    const isSmall = tier === 'small' && !isLarge;
+    const debrisCount = isLarge ? 16 : isSmall ? 8 : 12;
+    const smokeCount = isLarge ? 7 : isSmall ? 3 : 5;
+    const spreadX = Math.min(8, Math.max(1.4, w * 0.65));
+    const spreadY = Math.min(6, Math.max(1.2, h * 0.6));
+    const spreadZ = Math.min(8, Math.max(1.4, d * 0.65));
+
+    // 1. 飛び散って地面で弾む簡略化破片ブロック（数秒後に自動フェードアウト）
+    for (let i = 0; i < debrisCount; i++) {
+      tmp.set(
+        center.x + (Math.random() - 0.5) * spreadX,
+        Math.max(0.35, center.y + (Math.random() - 0.5) * spreadY),
+        center.z + (Math.random() - 0.5) * spreadZ
+      );
+      const baseSc = isLarge ? 3.2 + Math.random() * 2.4 : isSmall ? 1.8 + Math.random() * 1.1 : 2.3 + Math.random() * 1.6;
+      this._spawnPooledCube(tmp, i % 4 === 0 ? 0xff8a2b : color, {
+        life: (isLarge ? 1.8 : 1.35) + Math.random() * 0.65,
+        scaleX: baseSc * (0.75 + Math.random() * 0.6),
+        scaleY: baseSc * (0.65 + Math.random() * 0.55),
+        scaleZ: baseSc * (0.75 + Math.random() * 0.6),
+        emissiveBoost: i % 4 === 0 ? 1.45 : 0.9,
+        gravity: 22,
+        vx: (Math.random() - 0.5) * (isLarge ? 17 : 12),
+        vy: (isLarge ? 5.0 : 3.2) + Math.random() * (isLarge ? 9.5 : 6.5),
+        vz: (Math.random() - 0.5) * (isLarge ? 17 : 12),
+        rotX: 5 + Math.random() * 5,
+        rotY: 4 + Math.random() * 5,
         shrink: false,
         bounceFloor: true,
-        opacity: 1,
+        opacity: 0.96,
+      });
+    }
+
+    // 2. 立ち昇る軽量爆煙・砂塵キューブ（プール再利用）
+    for (let i = 0; i < smokeCount; i++) {
+      tmp.set(
+        center.x + (Math.random() - 0.5) * spreadX * 0.85,
+        Math.max(0.6, center.y + (Math.random() - 0.4) * spreadY * 0.6),
+        center.z + (Math.random() - 0.5) * spreadZ * 0.85
+      );
+      const smokeSc = isLarge ? 6.5 + Math.random() * 4.5 : 3.6 + Math.random() * 2.4;
+      this._spawnPooledCube(tmp, i % 2 === 0 ? 0x64748b : 0x94a3b8, {
+        life: (isLarge ? 1.45 : 0.95) + Math.random() * 0.45,
+        scale: smokeSc,
+        emissiveBoost: 0.85,
+        gravity: -2.6,
+        vx: (Math.random() - 0.5) * 4.2,
+        vy: 1.8 + Math.random() * 3.0,
+        vz: (Math.random() - 0.5) * 4.2,
+        rotX: 1.2,
+        rotY: 1.4,
+        shrink: false,
+        bounceFloor: false,
+        opacity: 0.42,
       });
     }
   }
