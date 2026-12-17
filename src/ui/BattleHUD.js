@@ -514,9 +514,10 @@ export class BattleHUD {
       if (id === 'ibis' || id === 'lightning' || id === 'egret') {
         const cost = getTriggerDef(id).trionCost + (isLead ? (getTriggerDef('lead_bullet').extraSniperCost || 10) : 0);
         const adsHint = m.id === 'hip' ? '・腰撃ち照準無/拡散' : '・ADS精密射撃';
+        const heavyHint = id === 'ibis' ? (m.id === 'scope' ? '・重量移動-75%' : '・重量移動-55%') : '';
         return cd > 0.05
-          ? `${leadTag}${keyTag} ${m.label} / 装填中 ${cd.toFixed(1)}s (${cost}ENG)`
-          : `${leadTag}${keyTag} ${m.label}${adsHint} (${cost}ENG)`;
+          ? `${leadTag}${keyTag} ${m.label} / 装填中 ${cd.toFixed(1)}s${heavyHint} (${cost}ENG)`
+          : `${leadTag}${keyTag} ${m.label}${adsHint}${heavyHint} (${cost}ENG)`;
       }
       return isLead ? `${leadTag}${keyTag} ${m.label} (+5ENG)` : `${keyTag} ${m.label}`;
     }
