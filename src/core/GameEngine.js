@@ -28,28 +28,35 @@ export class GameEngine {
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.1, 240);
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: false,
+      powerPreference: 'high-performance',
+      stencil: false,
+    });
     this.renderer.setSize(window.innerWidth, window.innerHeight);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.0));
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.BasicShadowMap;
+    // ステージの静的シャドウは初期フレームのみベイクし、毎フレームの影再描画負荷をゼロ化
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 1.08;
     this.container.appendChild(this.renderer.domElement);
 
-    // 環境マッピング（PBRの自然な反射用・過度なテカリを抑える）
+    // 高品質時のみPMREM環境マップを保持（通常60FPS・軽量時はオフにしてシェーダー負荷削減）
+    this._envTexture = null;
     try {
       const pmrem = new THREE.PMREMGenerator(this.renderer);
-      this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-      this.scene.environmentIntensity = 0.34;
+      this._envTexture = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
       pmrem.dispose();
     } catch {
-      // Fallback safely if PMREM is unavailable
+      this._envTexture = null;
     }
 
-    // ポストプロセッシング＆グラフィック品質（low / medium / high）
+    // ポストプロセッシング＆グラフィック品質（low=軽量 / medium=60FPS標準 / high=Bloom高品質）
     this.graphicsQuality = 'medium';
-    this.bloomEnabled = true;
+    this.bloomEnabled = false;
     this.composer = null;
     this.bloomPass = null;
     this._initPostProcessing();
@@ -98,6 +105,7 @@ export class GameEngine {
     this._fpsFrames = 0;
     this._fpsAccum = 0;
     this._currentFps = 60;
+    this._losBarAccum = 0;
     this._worldClock = 0;
     this._lastTime = performance.now();
 
@@ -120,7 +128,7 @@ export class GameEngine {
   }
 
   /**
-   * グラフィック品質（低 / 中 / 高）を切り替え、3vs3でも滑らかなFPSを維持する。
+   * グラフィック品質（low=軽量 / medium=60FPS標準 / high=Bloom有）を切り替え、滑らかな60FPSを維持する。
    */
   setGraphicsQuality(level) {
     const q = level === 'low' || level === 'high' ? level : 'medium';
@@ -133,27 +141,28 @@ export class GameEngine {
 
     const dpr = window.devicePixelRatio || 1;
     if (q === 'low') {
+      // 軽量モード：影OFF・Bloom OFF・環境マップOFF・PixelRatio 1.0・動的ライトOFF
       this.bloomEnabled = false;
       this.renderer.shadowMap.enabled = false;
-      this.renderer.setPixelRatio(Math.min(dpr, 1.0));
+      this.renderer.setPixelRatio(1);
+      this.scene.environment = null;
     } else if (q === 'medium') {
+      // 60FPS標準モード：静的ベイク影ON・Bloom OFF（直接描画で最速）・PixelRatio最大1.0
+      this.bloomEnabled = false;
+      this.renderer.shadowMap.enabled = true;
+      this.renderer.setPixelRatio(Math.min(dpr, 1.0));
+      this.scene.environment = null;
+    } else {
+      // 高品質モード：静的ベイク影ON・軽量半解像度Bloom ON・環境マップON・PixelRatio上限1.25
       this.bloomEnabled = true;
       this.renderer.shadowMap.enabled = true;
-      this.renderer.setPixelRatio(Math.min(dpr, 1.35));
+      this.renderer.setPixelRatio(Math.min(dpr, 1.25));
+      this.scene.environment = this._envTexture;
+      this.scene.environmentIntensity = 0.30;
       if (this.bloomPass) {
-        this.bloomPass.strength = 0.22;
+        this.bloomPass.strength = 0.24;
         this.bloomPass.radius = 0.28;
         this.bloomPass.threshold = 0.86;
-      }
-    } else {
-      this.bloomEnabled = true;
-      this.renderer.shadowMap.enabled = true;
-      // 4K/RetinaでもGPU負荷が跳ね上がらないよう PixelRatio 上限を 1.5 に適正化
-      this.renderer.setPixelRatio(Math.min(dpr, 1.5));
-      if (this.bloomPass) {
-        this.bloomPass.strength = 0.28;
-        this.bloomPass.radius = 0.34;
-        this.bloomPass.threshold = 0.84;
       }
     }
 
@@ -161,7 +170,7 @@ export class GameEngine {
       this.composer.setPixelRatio(this.renderer.getPixelRatio());
     }
     if (this.effects) {
-      this.effects.setDynamicLightsEnabled(q !== 'low');
+      this.effects.setDynamicLightsEnabled(q === 'high');
     }
     this.renderer.shadowMap.needsUpdate = true;
   }
@@ -174,17 +183,16 @@ export class GameEngine {
     try {
       const w = window.innerWidth;
       const h = window.innerHeight;
+      // samples:0（MSAA 4x HalfFloat廃止）＋半解像度Bloomで高品質モードも大幅に軽量化
       const rt = new THREE.WebGLRenderTarget(w, h, {
-        type: THREE.HalfFloatType,
-        samples: 4,
+        samples: 0,
       });
       this.composer = new EffectComposer(this.renderer, rt);
-      this.composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+      this.composer.setPixelRatio(1);
       this.composer.setSize(w, h);
 
       const renderPass = new RenderPass(this.scene, this.camera);
-      // 白飛びを防ぎ、輪郭をくっきり残す控えめなBloomチューニング
-      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.22, 0.28, 0.86);
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(Math.floor(w * 0.5), Math.floor(h * 0.5)), 0.24, 0.28, 0.86);
       const outputPass = new OutputPass();
 
       this.composer.addPass(renderPass);
@@ -452,6 +460,7 @@ export class GameEngine {
     this._clearSceneWorld();
     const mapDef = getMapDef(mapId);
     this.mapGroup = MapBuilder.build(this.scene, this.physics, mapDef);
+    this.renderer.shadowMap.needsUpdate = true;
     this.mode = 'menu';
   }
 
@@ -650,6 +659,7 @@ export class GameEngine {
       isRankWar: this.isRankWar,
     };
     this.mapGroup = MapBuilder.build(this.scene, this.physics, mapDef, this.weatherId);
+    this.renderer.shadowMap.needsUpdate = true;
 
     const meEntry = matchPayload.fighters.find((f) => f.id === net.clientId);
     this.myNetTeam = meEntry ? meEntry.team : 'A';
@@ -947,7 +957,10 @@ export class GameEngine {
     this.triggers.updateProjectiles(dt, this.fighters);
     this.effects.update(dt);
 
-    // 3.5 頭上3Dトリオンバーの更新（壁裏・バッグワーム・カメレオン敵は非表示）
+    // 3.5 頭上3Dトリオンバーの更新（LOSレイキャスト判定を15Hzへ間引いてCPU負荷削減）
+    this._losBarAccum += dt;
+    const recalcLos = this._losBarAccum >= 0.066;
+    if (recalcLos) this._losBarAccum = 0;
     const viewerEye = this.player ? this.player.getEyePosition() : this.camera.position;
     for (const f of this.fighters) {
       if (f.isPlayer) continue;
@@ -955,11 +968,13 @@ export class GameEngine {
         f.model.updateOverheadBar(this.camera, 0, false);
         continue;
       }
-      const isAlly = f.team === TEAMS.ALLY;
-      const visible =
-        isAlly ||
-        (!f.bagwormActive && !f.chameleonActive && this.physics.hasLineOfSight(viewerEye, f.getCenterPosition()));
-      f.model.updateOverheadBar(this.camera, f.trion / f.maxTrion, visible);
+      if (recalcLos || f._lastBarVis === undefined) {
+        const isAlly = f.team === TEAMS.ALLY;
+        f._lastBarVis =
+          isAlly ||
+          (!f.bagwormActive && !f.chameleonActive && this.physics.hasLineOfSight(viewerEye, f.getCenterPosition()));
+      }
+      f.model.updateOverheadBar(this.camera, f.trion / f.maxTrion, f._lastBarVis);
     }
 
     // 4. HUD & レーダー更新
