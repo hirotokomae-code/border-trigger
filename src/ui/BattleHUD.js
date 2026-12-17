@@ -522,13 +522,14 @@ export class BattleHUD {
           ? `${leadTag}${keyTag} ${m.label} / 装填中 ${cd.toFixed(1)}s${heavyHint} (${cost}ENG)`
           : `${leadTag}${keyTag} ${m.label}${adsHint}${heavyHint} (${cost}ENG)`;
       }
-      return isLead ? `${leadTag}${keyTag} ${m.label} (+5ENG)` : `${keyTag} ${m.label}`;
+      const extraShooter = getTriggerDef('lead_bullet').extraShooterCost || 16;
+      return isLead ? `${leadTag}${keyTag} ${m.label} (+${extraShooter}ENG・超低速)` : `${keyTag} ${m.label}`;
     }
     if (id === 'lead_bullet') {
       const linked = Boolean(player.getLeadBulletLinkedHand && player.getLeadBulletLinkedHand());
       return linked
-        ? 'LINKED【鉛弾稼働中】盾完全貫通・重り付着 (+5/+10ENG)'
-        : '射撃・狙撃トリガーと同時選択(LINKED)で鉛弾化！';
+        ? 'LINKED【鉛弾稼働中】盾完全貫通・超低速弾 (+16/+24ENG)'
+        : '射撃・狙撃トリガーと同時選択(LINKED)で鉛弾化！(+16/+24ENG)';
     }
     if (id === 'chameleon') {
       return player.chameleonActive
