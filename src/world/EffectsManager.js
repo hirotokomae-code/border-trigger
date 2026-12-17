@@ -15,11 +15,11 @@ export class EffectsManager {
     this.glowTex = ProceduralTextures.softGlowSprite();
     this.dynamicLightsEnabled = true;
 
-    // 戦闘時の動的フラッシュ照明プール（2灯を使い回し、負荷を最小化）
+    // 戦闘時の動的フラッシュ照明プール（visibleを切り替えずintensity=0管理にすることでThree.jsシェーダー再コンパイルスパイクを完全防止！）
     this.lightPool = [];
     for (let i = 0; i < 2; i++) {
       const light = new THREE.PointLight(0x38d9ff, 0, 18, 1.8);
-      light.visible = false;
+      light.visible = true;
       this.scene.add(light);
       this.lightPool.push({ light, age: 0, life: 0, peak: 0 });
     }
@@ -107,7 +107,6 @@ export class EffectsManager {
     this.dynamicLightsEnabled = Boolean(enabled);
     if (!this.dynamicLightsEnabled) {
       for (const slot of this.lightPool) {
-        slot.light.visible = false;
         slot.light.intensity = 0;
         slot.life = 0;
       }
@@ -122,7 +121,6 @@ export class EffectsManager {
     slot.light.color.setHex(color);
     slot.light.distance = distance;
     slot.light.intensity = intensity;
-    slot.light.visible = true;
     slot.peak = intensity;
     slot.age = 0;
     slot.life = life;
@@ -141,7 +139,6 @@ export class EffectsManager {
       if (slot.mesh.parent) this.scene.remove(slot.mesh);
     }
     for (const slot of this.lightPool) {
-      slot.light.visible = false;
       slot.light.intensity = 0;
       slot.life = 0;
     }
@@ -1131,7 +1128,6 @@ export class EffectsManager {
         slot.light.intensity = slot.peak * (1 - t) * (1 - t);
         if (slot.age >= slot.life) {
           slot.life = 0;
-          slot.light.visible = false;
           slot.light.intensity = 0;
         }
       }
