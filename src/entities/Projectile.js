@@ -9,23 +9,80 @@ const SHARED_TRAIL_GEO = new THREE.CylinderGeometry(0.025, 0.085, 1.9, 6);
 SHARED_TRAIL_GEO.rotateX(Math.PI / 2);
 SHARED_TRAIL_GEO.translate(0, 0, -0.95);
 
+// 色・鉛弾種別ごとの共有マテリアルキャッシュ（弾発射ごとのGPUマテリアル生成とGCスパイクをゼロ化）
+const PROJECTILE_MAT_CACHE = new Map();
+const SHARED_EDGE_WHITE = new THREE.LineBasicMaterial({ color: 0xffffff });
+const SHARED_EDGE_LEAD = new THREE.LineBasicMaterial({ color: 0x9333ea });
+const _WORLD_UP = new THREE.Vector3(0, 1, 0);
+const _TMP_LOOK = new THREE.Vector3();
+
+function getCachedProjectileMats(colorHex, isLeadBullet) {
+  const key = isLeadBullet ? 'lead' : String(colorHex);
+  let entry = PROJECTILE_MAT_CACHE.get(key);
+  if (!entry) {
+    entry = {
+      bodyMat: new THREE.MeshBasicMaterial({
+        color: isLeadBullet ? new THREE.Color(0x181422) : new THREE.Color(colorHex).multiplyScalar(1.32),
+        transparent: !isLeadBullet,
+        opacity: isLeadBullet ? 1.0 : 0.94,
+        toneMapped: false,
+      }),
+      edgeMat: isLeadBullet ? SHARED_EDGE_LEAD : SHARED_EDGE_WHITE,
+      trailMat: new THREE.MeshBasicMaterial({
+        color: isLeadBullet ? new THREE.Color(0x4c1d95) : new THREE.Color(colorHex).multiplyScalar(1.22),
+        transparent: true,
+        opacity: isLeadBullet ? 0.72 : 0.44,
+        blending: isLeadBullet ? THREE.NormalBlending : THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+    };
+    PROJECTILE_MAT_CACHE.set(key, entry);
+  }
+  return entry;
+}
+
 /**
- * アステロイド通常弾・ハウンド追尾弾のキューブプロジェクタイル。
+ * オブジェクトプール再利用対応のシューター弾プロジェクタイル（アステロイド・ハウンド・バイパー・メテオラ・鉛弾）。
  */
 export class Projectile {
   constructor(options) {
+    this.position = new THREE.Vector3();
+    this.direction = new THREE.Vector3();
+    this.curveRight = new THREE.Vector3();
+    this.curveUp = new THREE.Vector3();
+    this.curveTargetPos = new THREE.Vector3();
+    this._hasCurveTarget = false;
+
+    // プール再利用可能な固定3Dメッシュ階層（キューブ型と球体型をvisible切替で使い回し）
+    this.mesh = new THREE.Group();
+    this.cubeGroup = new THREE.Group();
+    const initMats = getCachedProjectileMats(0x38d9ff, false);
+    this._cubeMesh = new THREE.Mesh(SHARED_CUBE_GEO, initMats.bodyMat);
+    this._cubeEdge = new THREE.LineSegments(SHARED_EDGE_GEO, initMats.edgeMat);
+    this._orbMesh = new THREE.Mesh(SHARED_ORB_GEO, initMats.bodyMat);
+    this._orbEdge = new THREE.LineSegments(SHARED_ORB_EDGE_GEO, initMats.edgeMat);
+    this.cubeGroup.add(this._cubeMesh, this._cubeEdge, this._orbMesh, this._orbEdge);
+    this.mesh.add(this.cubeGroup);
+
+    this.trailMesh = new THREE.Mesh(SHARED_TRAIL_GEO, initMats.trailMat);
+    this.mesh.add(this.trailMesh);
+
+    if (options) this.reset(options);
+  }
+
+  reset(options) {
     this.owner = options.owner;
     this.team = options.owner.team;
     this.triggerId = options.triggerId;
-    this.position = options.origin.clone();
-    this.direction = options.direction.clone().normalize();
+    this.position.copy(options.origin);
+    this.direction.copy(options.direction).normalize();
     this.speed = options.speed;
     this.damage = options.damage;
     this.life = options.lifetime;
     this.age = 0;
     this.alive = true;
 
-    // ハウンド追尾・バイパー変化弾・メテオラ炸裂設定
     this.homing = Boolean(options.homing);
     this.target = options.target || null;
     this.turnRate = options.turnRate || 3.2;
@@ -34,58 +91,53 @@ export class Projectile {
     this.curveStrength = typeof options.curveStrength === 'number'
       ? Math.max(0.2, Math.min(2.5, options.curveStrength))
       : 1.0;
-    this.curveTargetPos = options.curveTargetPos ? options.curveTargetPos.clone() : null;
+    if (options.curveTargetPos) {
+      this.curveTargetPos.copy(options.curveTargetPos);
+      this._hasCurveTarget = true;
+    } else {
+      this._hasCurveTarget = false;
+    }
     if (this.curved) {
-      const worldUp = new THREE.Vector3(0, 1, 0);
-      this.curveRight = new THREE.Vector3().crossVectors(this.direction, worldUp);
+      this.curveRight.crossVectors(this.direction, _WORLD_UP);
       if (this.curveRight.lengthSq() < 0.001) this.curveRight.set(1, 0, 0);
       else this.curveRight.normalize();
-      this.curveUp = new THREE.Vector3().crossVectors(this.curveRight, this.direction).normalize();
+      this.curveUp.crossVectors(this.curveRight, this.direction).normalize();
     }
     this.explosive = Boolean(options.explosive);
     this.blastRadius = options.blastRadius || 0;
     this.selfDamageMult = options.selfDamageMult || 0;
     this.shieldDamageMult = options.shieldDamageMult || 1.0;
     this.wallDamageMult = options.wallDamageMult || 1.15;
-    this.color = options.color || 0x38d9ff;
+    this.isLeadBullet = Boolean(options.isLeadBullet);
+    this.leadStacks = options.leadStacks || 1;
+    this.color = this.isLeadBullet ? 0x261f33 : (options.color || 0x38d9ff);
     this.isVisualOnly = Boolean(options.isVisualOnly);
     this.pvpCallbacks = options.pvpCallbacks || null;
-
-    // 3Dメッシュ（メテオラは深紅マゼンタの高密度エネルギー球体／アステロイド・ハウンドは発光キューブ）
-    this.mesh = new THREE.Group();
-    this.cubeGroup = new THREE.Group();
-    const bodyMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(this.color).multiplyScalar(1.32),
-      transparent: true,
-      opacity: 0.94,
-      toneMapped: false,
-    });
-    const edgeMat = new THREE.LineBasicMaterial({ color: 0xffffff });
-    if (this.explosive) {
-      this.cubeGroup.add(new THREE.Mesh(SHARED_ORB_GEO, bodyMat));
-      this.cubeGroup.add(new THREE.LineSegments(SHARED_ORB_EDGE_GEO, edgeMat));
-    } else {
-      this.cubeGroup.add(new THREE.Mesh(SHARED_CUBE_GEO, bodyMat));
-      this.cubeGroup.add(new THREE.LineSegments(SHARED_EDGE_GEO, edgeMat));
-    }
-    this.mesh.add(this.cubeGroup);
     this._ribbonAccum = 0;
 
-    // 進行方向後方に伸びる控えめで美しい光条トレイル
-    const trailMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(this.color).multiplyScalar(1.22),
-      transparent: true,
-      opacity: 0.44,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      toneMapped: false,
-    });
-    this.trailMesh = new THREE.Mesh(SHARED_TRAIL_GEO, trailMat);
-    if (this.explosive) this.trailMesh.scale.set(1.5, 1.5, 1.35);
-    this.mesh.add(this.trailMesh);
+    // 共有マテリアルと形状を差し替え（新規メモリ確保ゼロ）
+    const mats = getCachedProjectileMats(this.color, this.isLeadBullet);
+    this._cubeMesh.material = mats.bodyMat;
+    this._cubeEdge.material = mats.edgeMat;
+    this._orbMesh.material = mats.bodyMat;
+    this._orbEdge.material = mats.edgeMat;
+    this.trailMesh.material = mats.trailMat;
 
+    this._cubeMesh.visible = !this.explosive;
+    this._cubeEdge.visible = !this.explosive;
+    this._orbMesh.visible = this.explosive;
+    this._orbEdge.visible = this.explosive;
+
+    if (this.explosive) this.trailMesh.scale.set(1.5, 1.5, 1.35);
+    else if (this.isLeadBullet) this.trailMesh.scale.set(1.25, 1.25, 1.15);
+    else this.trailMesh.scale.set(1, 1, 1);
+
+    this.cubeGroup.rotation.set(0, 0, 0);
     this.mesh.position.copy(this.position);
-    this.mesh.lookAt(this.position.clone().add(this.direction));
+    _TMP_LOOK.copy(this.position).add(this.direction);
+    this.mesh.lookAt(_TMP_LOOK);
+    this.mesh.visible = true;
+    return this;
   }
 
   update(dt, physics, fighters, scene, effects, events) {
@@ -107,7 +159,7 @@ export class Projectile {
         else if (this.curvePattern === 'arc_high') bend.copy(this.curveUp).multiplyScalar(3.0 * s * dt);
         else bend.copy(this.curveRight).multiplyScalar(2.8 * s * dt);
         this.direction.add(bend).normalize();
-      } else if (this.age < bendDuration + 1.45 && this.curveTargetPos) {
+      } else if (this.age < bendDuration + 1.45 && this._hasCurveTarget) {
         const desired = new THREE.Vector3().subVectors(this.curveTargetPos, this.position);
         if (desired.lengthSq() > 0.25) {
           desired.normalize();
@@ -160,7 +212,25 @@ export class Projectile {
       if (this.explosive) {
         this._detonate(impactPos, physics, fighters, scene, effects, events);
       } else if (this.isVisualOnly) {
-        effects.spawnHitSpark(impactPos, this.color, 6);
+        if (this.isLeadBullet && effects.spawnLeadImpact) effects.spawnLeadImpact(impactPos);
+        else effects.spawnHitSpark(impactPos, this.color, 6);
+      } else if (this.isLeadBullet) {
+        // レッドバレット：シールド＆レイガストを完全貫通して鉛の重りを直接付着！
+        if (this.pvpCallbacks) {
+          this.pvpCallbacks.onAction({
+            actorId: this.owner.id,
+            kind: 'lead_hit',
+            targetId: hitFighter.id,
+            stacks: this.leadStacks,
+            hitPos: [impactPos.x, impactPos.y, impactPos.z],
+          });
+          if (effects.spawnLeadImpact) effects.spawnLeadImpact(impactPos);
+        } else {
+          const res = hitFighter.applyLeadHit(this.leadStacks, this.owner, effects, events);
+          if (this.owner.isPlayer && events) {
+            events.emit('playerHit', { target: hitFighter, damage: res.applied, blocked: false, position: impactPos });
+          }
+        }
       } else if (this.pvpCallbacks) {
         this.pvpCallbacks.onHit({
           target: hitFighter,
@@ -201,19 +271,20 @@ export class Projectile {
       return;
     }
 
-    // 移動とキューブ回転・トレイル向き追従
+    // 移動とキューブ回転・トレイル向き追従（ゼロアロケーション）
     this.position.addScaledVector(this.direction, stepDist);
     this.mesh.position.copy(this.position);
-    this.mesh.lookAt(this.position.clone().add(this.direction));
+    _TMP_LOOK.copy(this.position).add(this.direction);
+    this.mesh.lookAt(_TMP_LOOK);
     this.cubeGroup.rotation.x += 8 * dt;
     this.cubeGroup.rotation.y += 10 * dt;
 
-    // ハウンド＆バイパーの滑らかな曲線軌道ラインを光粒子で残す
-    if ((this.homing || this.curved) && effects) {
+    // ハウンド＆バイパー＆鉛弾の軌道ラインを粒子で残す
+    if ((this.homing || this.curved || this.isLeadBullet) && effects) {
       this._ribbonAccum += dt;
-      if (this._ribbonAccum >= 0.032) {
+      if (this._ribbonAccum >= (this.isLeadBullet ? 0.045 : 0.032)) {
         this._ribbonAccum = 0;
-        effects.spawnHoundTrailDot(this.position, this.color);
+        effects.spawnHoundTrailDot(this.position, this.isLeadBullet ? 0x5b21b6 : this.color);
       }
     }
   }
@@ -243,11 +314,29 @@ export class Projectile {
       }
     }
 
-    // 範囲内の敵へ距離減衰ダメージ＋吹き飛ばし
+    // 範囲内の敵へ距離減衰ダメージ＋吹き飛ばし（鉛弾メテオラ時はシールド貫通の広域重り付着！）
     for (const f of fighters) {
       if (!f.alive || f.team === this.team) continue;
       const dist = f.getCenterPosition().distanceTo(center);
       if (dist > this.blastRadius) continue;
+
+      if (this.isLeadBullet) {
+        if (this.pvpCallbacks) {
+          this.pvpCallbacks.onAction({
+            actorId: this.owner.id,
+            kind: 'lead_hit',
+            targetId: f.id,
+            stacks: this.leadStacks,
+            hitPos: [f.position.x, f.position.y + 1.0, f.position.z],
+          });
+        } else {
+          const res = f.applyLeadHit(this.leadStacks, this.owner, effects, events);
+          if (this.owner.isPlayer && events) {
+            events.emit('playerHit', { target: f, damage: res.applied, blocked: false, position: f.getCenterPosition() });
+          }
+        }
+        continue;
+      }
 
       const falloff = 1 - (dist / this.blastRadius) * 0.55;
       const dmg = this.damage * falloff;

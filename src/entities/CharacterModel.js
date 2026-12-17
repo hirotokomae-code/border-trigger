@@ -419,6 +419,13 @@ export class CharacterModel {
     this.bagwormMesh.visible = false;
     this.upperBody.add(this.bagwormMesh);
 
+    // レッドバレット（鉛弾）付着時の黒い金属の重り3Dメッシュ群（1〜4スタック対応）
+    this.leadWeightMeshes = this._createLeadWeights();
+    for (const lw of this.leadWeightMeshes) {
+      lw.visible = false;
+      this.bodyGroup.add(lw);
+    }
+
     // 頭上3Dトリオンバー
     this.overheadBar = null;
     if (!isPlayer) {
@@ -899,6 +906,37 @@ export class CharacterModel {
     return group;
   }
 
+  _createLeadWeights() {
+    const leadMat = new THREE.MeshStandardMaterial({
+      color: 0x16141e,
+      emissive: new THREE.Color(0x2d1646),
+      emissiveIntensity: 0.55,
+      roughness: 0.38,
+      metalness: 0.78,
+    });
+    const edgeMat = new THREE.LineBasicMaterial({ color: 0x7c3aed, transparent: true, opacity: 0.75 });
+    const specs = [
+      // Lv1: 右脚・足首に張り付く黒い鉛ブロック
+      { geo: new THREE.BoxGeometry(0.34, 0.36, 0.34), pos: [0.22, 0.34, 0.04], rot: [0.18, 0.4, 0.12] },
+      // Lv2: 左肩・胴体横に張り付く重い鉛塊
+      { geo: new THREE.BoxGeometry(0.42, 0.38, 0.36), pos: [-0.28, 1.24, -0.06], rot: [-0.2, 0.35, -0.25] },
+      // Lv3: 左足首を地面に縫い付ける巨大な鉛の重り
+      { geo: new THREE.DodecahedronGeometry(0.32, 0), pos: [-0.24, 0.30, 0.08], rot: [0.3, 0.2, 0.5] },
+      // Lv4: 背中〜右肩を押し潰す特大の鉛塊
+      { geo: new THREE.BoxGeometry(0.48, 0.44, 0.44), pos: [0.24, 1.32, 0.18], rot: [0.22, -0.35, 0.16] },
+    ];
+    return specs.map((sp) => {
+      const g = new THREE.Group();
+      const mesh = new THREE.Mesh(sp.geo, leadMat);
+      mesh.castShadow = true;
+      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(sp.geo), edgeMat);
+      g.add(mesh, edges);
+      g.position.set(...sp.pos);
+      g.rotation.set(...sp.rot);
+      return g;
+    });
+  }
+
   _createOverheadBar(accentColor) {
     const group = new THREE.Group();
     group.position.set(0, 2.28, 0);
@@ -1013,7 +1051,9 @@ export class CharacterModel {
     }
 
     const horizSpeed = Math.hypot(fighter.velocity.x, fighter.velocity.z);
-    const lerpK = Math.min(1, dt * 12);
+    // フレームレート非依存の指数補間（60fps/120fps/低FPSでも均一な滑らかさで遷移）
+    const lerpK = 1 - Math.exp(-13 * dt);
+    const armK = 1 - Math.exp(-18 * dt);
 
     let targetUpperTwist = 0.12;
     let targetUpperLean = -0.06;
@@ -1145,13 +1185,13 @@ export class CharacterModel {
     this.headGroup.rotation.y = -this.upperBody.rotation.y * 0.78;
     this.headGroup.rotation.x = Math.max(-0.4, Math.min(0.4, fighter.pitch * 0.45));
 
-    this.rightArm.shoulder.rotation.x += (rShoulderX - this.rightArm.shoulder.rotation.x) * Math.min(1, dt * 18);
-    this.rightArm.shoulder.rotation.z += (rShoulderZ - this.rightArm.shoulder.rotation.z) * Math.min(1, dt * 18);
-    this.rightArm.elbow.rotation.x += (rElbowX - this.rightArm.elbow.rotation.x) * Math.min(1, dt * 18);
+    this.rightArm.shoulder.rotation.x += (rShoulderX - this.rightArm.shoulder.rotation.x) * armK;
+    this.rightArm.shoulder.rotation.z += (rShoulderZ - this.rightArm.shoulder.rotation.z) * armK;
+    this.rightArm.elbow.rotation.x += (rElbowX - this.rightArm.elbow.rotation.x) * armK;
 
-    this.leftArm.shoulder.rotation.x += (lShoulderX - this.leftArm.shoulder.rotation.x) * Math.min(1, dt * 18);
-    this.leftArm.shoulder.rotation.z += (lShoulderZ - this.leftArm.shoulder.rotation.z) * Math.min(1, dt * 18);
-    this.leftArm.elbow.rotation.x += (lElbowX - this.leftArm.elbow.rotation.x) * Math.min(1, dt * 18);
+    this.leftArm.shoulder.rotation.x += (lShoulderX - this.leftArm.shoulder.rotation.x) * armK;
+    this.leftArm.shoulder.rotation.z += (lShoulderZ - this.leftArm.shoulder.rotation.z) * armK;
+    this.leftArm.elbow.rotation.x += (lElbowX - this.leftArm.elbow.rotation.x) * armK;
 
     // 武器ピボット角度補正（手を前に出したまま武器がまっすぐ前方を向く）
     const rTotalX = this.rightArm.shoulder.rotation.x + this.rightArm.elbow.rotation.x;
@@ -1171,11 +1211,29 @@ export class CharacterModel {
 
     // レイガストのブレード(0) ⇔ シールド(1) 連続変形補間
     const targetMorph = fighter.getRaygustMode().id === 'shield' ? 1 : 0;
-    this._raygustMorph += (targetMorph - this._raygustMorph) * Math.min(1, dt * 12);
+    this._raygustMorph += (targetMorph - this._raygustMorph) * (1 - Math.exp(-12 * dt));
 
-    // 両手の3D武器モデルを同時に同期（メイン・サブ同時起動の視覚化！）
-    this._syncHandVisual(this.mainVisual, mainTrig, fighter.chargeProgress.main, dt, this._deployAnim.main, this.mainSwingTimer > 0, fighter.shieldActive && fighter.shieldHand === 'main');
-    this._syncHandVisual(this.subVisual, subTrig, fighter.chargeProgress.sub, dt, this._deployAnim.sub, this.subSwingTimer > 0, fighter.shieldActive && fighter.shieldHand === 'sub');
+    // 鉛弾（レッドバレット）付着時の3D重り表示＆重度拘束（Lv3+）での姿勢沈み込み演出
+    const leadStacks = fighter.leadStacks || 0;
+    for (let i = 0; i < this.leadWeightMeshes.length; i++) {
+      this.leadWeightMeshes[i].visible = i < leadStacks;
+    }
+    if (leadStacks >= 3) {
+      this.bodyGroup.position.y = -0.24;
+      this.upperBody.rotation.x += 0.32;
+      this.leftLeg.knee.rotation.x += 0.58;
+      this.rightLeg.knee.rotation.x += 0.58;
+    } else if (leadStacks > 0) {
+      this.bodyGroup.position.y = -0.08;
+      this.upperBody.rotation.x += 0.12;
+    } else {
+      this.bodyGroup.position.y = 0;
+    }
+
+    // 両手の3D武器モデルを同時に同期（メイン・サブ同時起動＋レッドバレット連動キューブ黒色化！）
+    const leadHand = fighter.getLeadBulletLinkedHand ? fighter.getLeadBulletLinkedHand() : null;
+    this._syncHandVisual(this.mainVisual, mainTrig, fighter.chargeProgress.main, dt, this._deployAnim.main, this.mainSwingTimer > 0, fighter.shieldActive && fighter.shieldHand === 'main', leadHand === 'sub');
+    this._syncHandVisual(this.subVisual, subTrig, fighter.chargeProgress.sub, dt, this._deployAnim.sub, this.subSwingTimer > 0, fighter.shieldActive && fighter.shieldHand === 'sub', leadHand === 'main');
 
     // 大型シールド展開ビジュアル（射撃併用時はシールドを小さく絞る！）
     const compactFire = fighter.isShieldCompact ? fighter.isShieldCompact() : false;
@@ -1196,7 +1254,7 @@ export class CharacterModel {
     } else if (fighter.shieldActive) {
       this.raygustShieldMesh.visible = false;
       this.shieldMesh.visible = true;
-      const focused = fighter.getShieldMode().id === 'focused';
+      const focused = fighter.getShieldMode(fighter.shieldHand).id === 'focused';
       const baseSx = focused ? 0.56 : 1.04;
       const baseSy = focused ? 0.60 : 1.02;
       const fireScale = compactFire ? (focused ? 0.74 : 0.54) : 1.0;
@@ -1216,7 +1274,7 @@ export class CharacterModel {
     this.groundShadow.visible = !fighter.chameleonActive;
   }
 
-  _syncHandVisual(vis, triggerId, charge, dt, deployT, isSwinging, isBlockingThisHand) {
+  _syncHandVisual(vis, triggerId, charge, dt, deployT, isSwinging, isBlockingThisHand, leadLinked = false) {
     const def = getTriggerDef(triggerId);
     const easeOut = 1 - Math.pow(1 - deployT, 3);
     const isSniper = triggerId === 'ibis' || triggerId === 'lightning' || triggerId === 'egret';
@@ -1231,7 +1289,8 @@ export class CharacterModel {
       triggerId === 'thruster' ||
       triggerId === 'escudo' ||
       triggerId === 'spider' ||
-      triggerId === 'chameleon';
+      triggerId === 'chameleon' ||
+      triggerId === 'lead_bullet';
     vis.raygust.visible = triggerId === 'raygust' && !isBlockingThisHand;
     vis.shieldEmitter.visible = triggerId === 'shield' && !isBlockingThisHand;
 
@@ -1282,9 +1341,13 @@ export class CharacterModel {
       vis.holoRing.scale.setScalar(easeOut);
     }
 
-    // 6. シューター浮遊キューブ群（アステロイド青 / ハウンド金 / メテオラ深紅マゼンタ）
+    // 6. シューター浮遊キューブ群（レッドバレット連動時は重厚な黒〜暗紫の鉛キューブに変化！）
     if (vis.cubeCluster.visible) {
-      vis.cubeMat.color.setHex(def.color).multiplyScalar(1.24);
+      if (leadLinked) {
+        vis.cubeMat.color.setHex(0x241c33);
+      } else {
+        vis.cubeMat.color.setHex(def.color).multiplyScalar(1.24);
+      }
       vis.cubeCluster.rotation.z += dt * (2.2 + charge * 6.5);
       vis.cubeCluster.rotation.y += dt * 1.5;
       const expand = (1.0 + charge * 1.45) * easeOut;

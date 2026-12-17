@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { PHYSICS, computeDerivedStats } from '../config/constants.js';
-import { getTriggerDef, isAttackTrigger } from '../config/triggers.js';
+import { TRIGGER_CATEGORIES, getTriggerDef, isAttackTrigger } from '../config/triggers.js';
 import { CharacterModel } from './CharacterModel.js';
 
 /**
@@ -68,8 +68,8 @@ export class Fighter {
     this.activeSubSlot = this._findFirstNonEmpty(this.loadout.sub);
     this.switchLockTimer = 0;
 
-    // トリガーモード（シールド広範囲⇔集中 / シューター / バイパー3軌道 / スナイパー3種 / レイガスト変形 / エスクード3角度）
-    this.triggerModes = {
+    // トリガーモードは MAIN(右手) / SUB(左手) で完全独立管理（FとRで片手のみ切り替わる）
+    const makeDefaultModes = () => ({
       shield: 0,
       asteroid: 0,
       hound: 0,
@@ -80,16 +80,22 @@ export class Fighter {
       egret: 0,
       raygust: 0,
       escudo: 0,
+      grasshopper: 0,
+    });
+    this.triggerModes = {
+      main: makeDefaultModes(),
+      sub: makeDefaultModes(),
     };
 
-    // 手別クールダウン・チャージ状態
+    // 手別クールダウン・チャージ状態・連動オプション発光タイマー
     this.cooldowns = { main: 0, sub: 0 };
     this.charging = { main: false, sub: false };
     this.chargeTime = { main: 0, sub: 0 };
     this.chargeProgress = { main: 0, sub: 0 };
     this.comboIndex = { main: 0, sub: 0 };
+    this.optionFlashTimers = { main: 0, sub: 0 };
 
-    // 防御・ステルス・ワイヤー状態
+    // 防御・ステルス・ワイヤー・鉛弾拘束状態
     this.shieldActive = false;
     this.shieldHand = null;
     this.shieldSource = 'shield'; // 'shield' | 'raygust'
@@ -97,11 +103,17 @@ export class Fighter {
     this.bagwormActive = false;
     this.chameleonActive = false;
     this.wireSpeedMult = 1.0;
+    this.leadStacks = 0;
+    this.leadTimer = 0;
+    this.leadMaxDuration = 8.5;
+    this.leadDamageAccum = 0;
+    this._leadDustAccum = 0;
 
-    // 高速ステップ（回避）＆ スラスター噴射（専用オプション枠で発動）
+    // 高速移動（グラスホッパー・ステップ ＆ スラスター噴射）
     this.stepTimer = 0;
     this.stepCooldownTimer = 0;
     this.stepDir = new THREE.Vector3();
+    this.grasshopperStepSpeed = 23;
     this.thrusterActive = false;
     this.thrusterSpeed = 28;
     this.thrusterRecoveryLock = 0.20;
@@ -142,34 +154,60 @@ export class Fighter {
   isFullAttackReady() {
     const mId = this.getActiveTriggerId('main');
     const sId = this.getActiveTriggerId('sub');
-    const isRaygustShield = (id) => id === 'raygust' && this.getRaygustMode().id === 'shield';
+    const isRaygustShield = (hand, id) => id === 'raygust' && this.getRaygustMode(hand).id === 'shield';
     return (
       isAttackTrigger(mId) &&
       isAttackTrigger(sId) &&
-      !isRaygustShield(mId) &&
-      !isRaygustShield(sId)
+      !isRaygustShield('main', mId) &&
+      !isRaygustShield('sub', sId)
     );
   }
 
-  getShieldMode() {
+  _resolveModeHand(triggerId, hand) {
+    if (hand === 'main' || hand === 'sub') return hand;
+    if ((triggerId === 'shield' || triggerId === 'raygust') && (this.shieldHand === 'main' || this.shieldHand === 'sub')) {
+      return this.shieldHand;
+    }
+    if (this.getActiveTriggerId('main') === triggerId) return 'main';
+    if (this.getActiveTriggerId('sub') === triggerId) return 'sub';
+    return 'main';
+  }
+
+  getShieldMode(hand = null) {
+    const h = this._resolveModeHand('shield', hand);
     const def = getTriggerDef('shield');
-    return def.modes[this.triggerModes.shield % def.modes.length];
+    return def.modes[this.triggerModes[h].shield % def.modes.length];
   }
 
-  getRaygustMode() {
+  getRaygustMode(hand = null) {
+    const h = this._resolveModeHand('raygust', hand);
     const def = getTriggerDef('raygust');
-    return def.modes[this.triggerModes.raygust % def.modes.length];
+    return def.modes[this.triggerModes[h].raygust % def.modes.length];
   }
 
-  getEscudoMode() {
+  getEscudoMode(hand = null) {
+    const h = this._resolveModeHand('escudo', hand);
     const def = getTriggerDef('escudo');
-    return def.modes[this.triggerModes.escudo % def.modes.length];
+    return def.modes[this.triggerModes[h].escudo % def.modes.length];
   }
 
-  getShooterMode(triggerId) {
+  getGrasshopperMode(hand = null) {
+    const h = this._resolveModeHand('grasshopper', hand);
+    const def = getTriggerDef('grasshopper');
+    return def.modes[this.triggerModes[h].grasshopper % def.modes.length];
+  }
+
+  getActiveGrasshopperHand() {
+    if (this.getActiveTriggerId('main') === 'grasshopper') return 'main';
+    if (this.getActiveTriggerId('sub') === 'grasshopper') return 'sub';
+    return null;
+  }
+
+  getShooterMode(triggerId, hand = null) {
     const def = getTriggerDef(triggerId);
     if (!def.modes) return null;
-    const idx = this.triggerModes[triggerId] || 0;
+    const h = this._resolveModeHand(triggerId, hand);
+    const idx = this.triggerModes[h][triggerId] || 0;
     return def.modes[idx % def.modes.length];
   }
 
@@ -182,13 +220,22 @@ export class Fighter {
   }
 
   isScoped() {
-    const id = this.getActiveSniperId();
-    return Boolean(id && this.triggerModes[id] === 1);
+    const m = this.getActiveTriggerId('main');
+    const s = this.getActiveTriggerId('sub');
+    const isSniper = (id) => id === 'ibis' || id === 'lightning' || id === 'egret';
+    if (isSniper(m) && this.triggerModes.main[m] === 1) return true;
+    if (isSniper(s) && this.triggerModes.sub[s] === 1) return true;
+    return false;
   }
 
   getScopeFov() {
-    const id = this.getActiveSniperId();
-    if (!id || !this.isScoped()) return 64;
+    const m = this.getActiveTriggerId('main');
+    const s = this.getActiveTriggerId('sub');
+    const isSniper = (id) => id === 'ibis' || id === 'lightning' || id === 'egret';
+    let id = null;
+    if (isSniper(m) && this.triggerModes.main[m] === 1) id = m;
+    else if (isSniper(s) && this.triggerModes.sub[s] === 1) id = s;
+    if (!id) return 64;
     const def = getTriggerDef(id);
     return (def.modes && def.modes[1] && def.modes[1].fov) || 26;
   }
@@ -203,6 +250,124 @@ export class Fighter {
 
   hasDualScorpionActive() {
     return this.getActiveTriggerId('main') === 'scorpion' && this.getActiveTriggerId('sub') === 'scorpion';
+  }
+
+  /**
+   * 原作準拠パッシブ連動：片手に weaponId、反対の手に optionId が同時選択されていればオプション側の手を返す。
+   */
+  getLinkedOptionHand(weaponId, optionId) {
+    const m = this.getActiveTriggerId('main');
+    const s = this.getActiveTriggerId('sub');
+    if (m === weaponId && s === optionId) return 'sub';
+    if (s === weaponId && m === optionId) return 'main';
+    return null;
+  }
+
+  getSenkuLinkedHand() {
+    return this.getLinkedOptionHand('kogetsu', 'senku');
+  }
+
+  getThrusterLinkedHand() {
+    return this.getLinkedOptionHand('raygust', 'thruster');
+  }
+
+  /**
+   * レッドバレット（鉛弾）連動判定：片手にシューター/スナイパー、もう片方に lead_bullet が選択されていれば鉛弾側の手を返す。
+   */
+  getLeadBulletLinkedHand() {
+    const m = this.getActiveTriggerId('main');
+    const s = this.getActiveTriggerId('sub');
+    const isRanged = (id) => {
+      const def = getTriggerDef(id);
+      return def.category === TRIGGER_CATEGORIES.SHOOTER || def.category === TRIGGER_CATEGORIES.SNIPER;
+    };
+    if (s === 'lead_bullet' && isRanged(m)) return 'sub';
+    if (m === 'lead_bullet' && isRanged(s)) return 'main';
+    return null;
+  }
+
+  clearLeadWeights(effects = null) {
+    if (this.leadStacks <= 0) return;
+    this.leadStacks = 0;
+    this.leadTimer = 0;
+    this.leadDamageAccum = 0;
+    if (effects && effects.spawnLeadShatter) {
+      effects.spawnLeadShatter(this.getCenterPosition());
+    }
+  }
+
+  /**
+   * 鉛弾拘束中のトリオン消費による強制解除アクション（Shift入力で22ENG消費して鉛を粉砕）。
+   */
+  tryPurgeLeadWeights(effects, events) {
+    if (this.leadStacks <= 0) return false;
+    const lbDef = getTriggerDef('lead_bullet');
+    const cost = lbDef.purgeEnergyCost || 22;
+    if (!this.hasEnergy(cost)) {
+      if (this.isPlayer && events) {
+        events.emit('banner', { text: `鉛弾拘束中！ステップ不可（強制解除には ${cost} ENG必要）` });
+      }
+      return true;
+    }
+    this.consumeEnergy(cost);
+    this.clearLeadWeights(effects);
+    if (events) {
+      events.emit('sfx', { type: 'shieldBreak' });
+      if (this.isPlayer) {
+        events.emit('banner', { text: `鉛弾パージ！ENG消費で拘束解除（-${cost} ENG）` });
+      }
+    }
+    return true;
+  }
+
+  /**
+   * レッドバレット命中処理：シールド・レイガストを完全貫通し、極小ダメージ＋鉛の重りスタックを付与。
+   */
+  applyLeadHit(stacks = 1, attacker = null, effects = null, events = null) {
+    if (!this.alive) return { applied: 0, blocked: false, leadStacks: 0 };
+    const lbDef = getTriggerDef('lead_bullet');
+    const prevStacks = this.leadStacks;
+    const maxS = lbDef.maxStacks || 4;
+    this.leadStacks = Math.min(maxS, this.leadStacks + Math.max(1, stacks));
+    this.leadMaxDuration = lbDef.bindDuration || 8.5;
+    this.leadTimer = this.leadMaxDuration;
+    if (prevStacks === 0) {
+      this.leadDamageAccum = 0;
+    }
+
+    // 1ダメージの極小チップダメージ（シールド耐久は削らず素通り！）
+    const chip = Math.min(Math.max(0, Math.round(this.trion) - 1), lbDef.chipDamage || 1);
+    if (chip > 0) {
+      this.trion = Math.max(1, Math.round(this.trion) - chip);
+      this.damageTaken += chip;
+      if (attacker && attacker !== this) {
+        attacker.damageDealt += chip;
+      }
+    }
+    this.model.triggerHitFlash();
+
+    if (effects && effects.spawnLeadImpact) {
+      effects.spawnLeadImpact(this.getCenterPosition());
+    }
+    if (events) {
+      if (this.isPlayer) {
+        events.emit('playerDamaged', { amount: chip, blocked: false });
+        events.emit('banner', {
+          text: this.leadStacks >= 3
+            ? `⚠ 鉛弾・重度拘束 (Lv.${this.leadStacks})！移動不能（Shift+22ENGで解除）`
+            : `⚠ 鉛弾付着 (Lv.${this.leadStacks})！鈍足＆回避封じ（Shift+22ENGで解除）`,
+        });
+      } else if (attacker && attacker.isPlayer && prevStacks < 3 && this.leadStacks >= 3) {
+        events.emit('banner', { text: `鉛弾・重度拘束成立！${this.name} を地面に縫い付けた！` });
+      }
+    }
+    return { applied: chip, blocked: false, leadStacks: this.leadStacks };
+  }
+
+  triggerOptionFlash(hand, duration = 0.55) {
+    if (hand === 'main' || hand === 'sub') {
+      this.optionFlashTimers[hand] = Math.max(this.optionFlashTimers[hand], duration);
+    }
   }
 
   switchSlot(hand, newSlot) {
@@ -238,40 +403,46 @@ export class Fighter {
   }
 
   toggleMode(hand = 'main') {
-    const id = this.getActiveTriggerId(hand);
-    const prefix = hand === 'main' ? 'MAIN(右手)' : 'SUB(左手)';
+    const h = hand === 'sub' ? 'sub' : 'main';
+    const id = this.getActiveTriggerId(h);
+    const prefix = h === 'main' ? 'MAIN(右手)' : 'SUB(左手)';
+    const modes = this.triggerModes[h];
 
     if (id === 'raygust') {
-      this.triggerModes.raygust = (this.triggerModes.raygust + 1) % 2;
-      return `${prefix} レイガスト: ${this.getRaygustMode().label}`;
+      modes.raygust = (modes.raygust + 1) % 2;
+      return `${prefix} レイガスト: ${this.getRaygustMode(h).label}`;
     }
     if (id === 'ibis' || id === 'lightning' || id === 'egret') {
-      this.triggerModes[id] = (this.triggerModes[id] + 1) % 2;
-      return `${prefix} ${getTriggerDef(id).name}: ${this.getShooterMode(id).label}`;
+      modes[id] = (modes[id] + 1) % 2;
+      return `${prefix} ${getTriggerDef(id).name}: ${this.getShooterMode(id, h).label}`;
     }
     if (id === 'viper') {
-      this.triggerModes.viper = (this.triggerModes.viper + 1) % 3;
-      return `${prefix} バイパー: ${this.getShooterMode('viper').label}`;
+      modes.viper = (modes.viper + 1) % 3;
+      return `${prefix} バイパー: ${this.getShooterMode('viper', h).label}`;
     }
     if (id === 'meteora') {
-      this.triggerModes.meteora = (this.triggerModes.meteora + 1) % 2;
-      return `${prefix} メテオラ: ${this.getShooterMode('meteora').label}`;
+      modes.meteora = (modes.meteora + 1) % 2;
+      return `${prefix} メテオラ: ${this.getShooterMode('meteora', h).label}`;
     }
     if (id === 'asteroid') {
-      this.triggerModes.asteroid = (this.triggerModes.asteroid + 1) % 2;
-      return `${prefix} アステロイド: ${this.getShooterMode('asteroid').label}`;
+      modes.asteroid = (modes.asteroid + 1) % 2;
+      return `${prefix} アステロイド: ${this.getShooterMode('asteroid', h).label}`;
     }
     if (id === 'hound') {
-      this.triggerModes.hound = (this.triggerModes.hound + 1) % 2;
-      return `${prefix} ハウンド: ${this.getShooterMode('hound').label}`;
+      modes.hound = (modes.hound + 1) % 2;
+      return `${prefix} ハウンド: ${this.getShooterMode('hound', h).label}`;
     }
     if (id === 'shield') {
-      this.triggerModes.shield = (this.triggerModes.shield + 1) % 2;
-      return `${prefix} シールド: ${this.getShieldMode().label}`;
+      modes.shield = (modes.shield + 1) % 2;
+      return `${prefix} シールド: ${this.getShieldMode(h).label}`;
     }
     if (id === 'escudo') {
-      this.triggerModes.escudo = (this.triggerModes.escudo + 1) % 3;
-      return `${prefix} エスクード: ${this.getEscudoMode().label}`;
+      modes.escudo = (modes.escudo + 1) % 3;
+      return `${prefix} エスクード: ${this.getEscudoMode(h).label}`;
+    }
+    if (id === 'grasshopper') {
+      modes.grasshopper = (modes.grasshopper + 1) % 2;
+      return `${prefix} グラスホッパー: ${this.getGrasshopperMode(h).label}`;
     }
     return null;
   }
@@ -290,9 +461,8 @@ export class Fighter {
       this.shieldHand = null;
     }
     for (const sid of ['ibis', 'lightning', 'egret']) {
-      if (mainId !== sid && subId !== sid) {
-        this.triggerModes[sid] = 0;
-      }
+      if (mainId !== sid) this.triggerModes.main[sid] = 0;
+      if (subId !== sid) this.triggerModes.sub[sid] = 0;
     }
   }
 
@@ -313,6 +483,22 @@ export class Fighter {
     return out
       .set(-Math.sin(this.yaw) * cosPitch, Math.sin(this.pitch), -Math.cos(this.yaw) * cosPitch)
       .normalize();
+  }
+
+  /**
+   * グラスホッパーの「高速ステップ（水平回避）」を発動する。
+   */
+  activateGrasshopperStep(dir, speed, duration, hopUp, effects) {
+    this.thrusterActive = false;
+    this.grasshopperStepSpeed = speed;
+    this.stepTimer = duration;
+    this.stepDir.copy(dir).normalize();
+    this.velocity.y = Math.max(this.velocity.y, hopUp || 2.8);
+    this._afterimageAccum = 0;
+    if (effects) {
+      effects.spawnStepBurst(this.getCenterPosition(), this.team);
+      effects.spawnAfterimage(this.position, this.yaw, this.team, false);
+    }
   }
 
   /**
@@ -341,6 +527,8 @@ export class Fighter {
 
     this.cooldowns.main = Math.max(0, this.cooldowns.main - dt);
     this.cooldowns.sub = Math.max(0, this.cooldowns.sub - dt);
+    this.optionFlashTimers.main = Math.max(0, this.optionFlashTimers.main - dt);
+    this.optionFlashTimers.sub = Math.max(0, this.optionFlashTimers.sub - dt);
     this.switchLockTimer = Math.max(0, this.switchLockTimer - dt);
     this.stepCooldownTimer = Math.max(0, this.stepCooldownTimer - dt);
     this.shieldBrokenTimer = Math.max(0, this.shieldBrokenTimer - dt);
@@ -398,7 +586,18 @@ export class Fighter {
       }
     }
 
-    // 移動速度の算出（スコーピオン機動力補正 & トリオン漏出ペナルティ）
+    // 鉛弾（レッドバレット）の拘束タイマー減衰と自然解除
+    if (this.leadStacks > 0) {
+      this.leadTimer -= dt;
+      if (this.leadTimer <= 0) {
+        this.clearLeadWeights(effects);
+        if (this.isPlayer && effects) {
+          // 自然解除完了
+        }
+      }
+    }
+
+    // 移動速度の算出（スコーピオン機動力補正 & トリオン漏出ペナルティ & 鉛弾重りデバフ）
     let speed = this.derived.moveSpeed;
     if (this.getActiveTriggerId('main') === 'scorpion' || this.getActiveTriggerId('sub') === 'scorpion') {
       speed *= getTriggerDef('scorpion').mobilityBonus;
@@ -415,6 +614,17 @@ export class Fighter {
     if (this.wireSpeedMult !== 1.0) {
       speed *= this.wireSpeedMult;
     }
+    let leadJumpMult = 1.0;
+    if (this.leadStacks >= 3) {
+      speed *= 0.08;
+      leadJumpMult = 0;
+    } else if (this.leadStacks === 2) {
+      speed *= 0.44;
+      leadJumpMult = 0.42;
+    } else if (this.leadStacks === 1) {
+      speed *= 0.58;
+      leadJumpMult = 0.55;
+    }
 
     // 入力方向をワールド空間へ変換
     const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
@@ -424,23 +634,10 @@ export class Fighter {
       .addScaledVector(right, moveInput.right || 0);
     if (wish.lengthSq() > 0.001) wish.normalize();
 
-    // 高速ステップ発動（Shiftは通常ステップ。スラスターは専用トリガー枠から発動）
-    if (moveInput.step && this.stepCooldownTimer <= 0 && this.stepTimer <= 0) {
-      this.thrusterActive = false;
-      this.stepTimer = 0.19;
-      this.stepCooldownTimer = this.derived.stepCooldown;
-      this.stepDir.copy(wish.lengthSq() > 0.01 ? wish : forward);
-      this._afterimageAccum = 0;
-
-      if (effects) {
-        effects.spawnStepBurst(this.getCenterPosition(), this.team);
-        effects.spawnAfterimage(this.position, this.yaw, this.team, false);
-      }
-    }
-
+    // 通常Shiftステップは廃止（高速水平回避はグラスホッパー／突進はスラスターで発動）
     if (this.stepTimer > 0) {
       this.stepTimer = Math.max(0, this.stepTimer - dt);
-      const boostSpeed = this.thrusterActive ? this.thrusterSpeed : this.derived.stepSpeed;
+      const boostSpeed = this.thrusterActive ? this.thrusterSpeed : (this.grasshopperStepSpeed || this.derived.stepSpeed);
       this.velocity.x = this.stepDir.x * boostSpeed;
       this.velocity.z = this.stepDir.z * boostSpeed;
 
@@ -465,16 +662,29 @@ export class Fighter {
       }
     } else {
       const accel = this.grounded ? 16 : 6;
+      const alpha = 1 - Math.exp(-accel * dt);
       const targetVx = wish.x * speed;
       const targetVz = wish.z * speed;
-      this.velocity.x += (targetVx - this.velocity.x) * Math.min(1, accel * dt);
-      this.velocity.z += (targetVz - this.velocity.z) * Math.min(1, accel * dt);
+      this.velocity.x += (targetVx - this.velocity.x) * alpha;
+      this.velocity.z += (targetVz - this.velocity.z) * alpha;
     }
 
-    // ジャンプ
-    if (moveInput.jump && this.grounded) {
-      this.velocity.y = this.derived.jumpVelocity;
+    // ジャンプ（鉛弾拘束時は跳躍低下／3発以上でジャンプ不可）
+    if (moveInput.jump && this.grounded && leadJumpMult > 0) {
+      this.velocity.y = this.derived.jumpVelocity * leadJumpMult;
       this.grounded = false;
+    }
+
+    // 鉛弾付着中の重そうな足元ダスト演出
+    if (this.leadStacks > 0 && effects && effects.spawnLeadDust && this.grounded) {
+      const horizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+      if (horizSpeed > 0.35 || this.leadStacks >= 3) {
+        this._leadDustAccum += dt;
+        if (this._leadDustAccum >= (this.leadStacks >= 3 ? 0.42 : 0.24)) {
+          this._leadDustAccum = 0;
+          effects.spawnLeadDust(this.position.clone().add(new THREE.Vector3(0, 0.14, 0)));
+        }
+      }
     }
 
     // 重力
@@ -510,8 +720,8 @@ export class Fighter {
       vx: Math.round(this.velocity.x * 10) / 10,
       vy: Math.round(this.velocity.y * 10) / 10,
       vz: Math.round(this.velocity.z * 10) / 10,
-      yaw: Math.round(this.yaw * 1000) / 1000,
-      pitch: Math.round(this.pitch * 1000) / 1000,
+      yaw: Math.round(this.yaw * 100) / 100,
+      pitch: Math.round(this.pitch * 100) / 100,
       gr: this.grounded ? 1 : 0,
       st: Math.round(this.stepTimer * 100) / 100,
       th: this.thrusterActive ? 1 : 0,
@@ -521,13 +731,15 @@ export class Fighter {
       shC: this.isShieldCompact() ? 1 : 0,
       shH: this.shieldHand || '',
       shS: this.shieldSource || 'shield',
-      shM: this.triggerModes.shield || 0,
-      rgM: this.triggerModes.raygust || 0,
+      shM: this.triggerModes[this._resolveModeHand('shield', this.shieldHand)].shield || 0,
+      rgM: this.triggerModes[this._resolveModeHand('raygust', this.shieldHand)].raygust || 0,
       bw: this.bagwormActive ? 1 : 0,
       ch: this.chameleonActive ? 1 : 0,
       sc: this.isScoped() ? 1 : 0,
       shp: Math.round(this.shieldHp),
       sb: Math.round(this.shieldBrokenTimer * 10) / 10,
+      ld: this.leadStacks,
+      lt: Math.round(this.leadTimer * 10) / 10,
     };
   }
 
@@ -538,6 +750,7 @@ export class Fighter {
     if (!s || !this.alive) return;
     if (typeof s.x === 'number' && typeof s.y === 'number' && typeof s.z === 'number') {
       this.netTarget.pos.set(s.x, s.y, s.z);
+      this.netTarget.sincePacket = 0;
       if (!this.netTarget.initialized) {
         this.position.copy(this.netTarget.pos);
         this.netTarget.initialized = true;
@@ -558,34 +771,52 @@ export class Fighter {
     this.shieldShootTimer = s.shC ? 0.35 : 0;
     this.shieldHand = s.shH || null;
     this.shieldSource = s.shS || 'shield';
-    if (typeof s.shM === 'number') this.triggerModes.shield = s.shM;
-    if (typeof s.rgM === 'number') this.triggerModes.raygust = s.rgM;
-    this.triggerModes.ibis = s.sc ? 1 : 0;
+    if (typeof s.shM === 'number') {
+      this.triggerModes.main.shield = s.shM;
+      this.triggerModes.sub.shield = s.shM;
+    }
+    if (typeof s.rgM === 'number') {
+      this.triggerModes.main.raygust = s.rgM;
+      this.triggerModes.sub.raygust = s.rgM;
+    }
+    const scVal = s.sc ? 1 : 0;
+    this.triggerModes.main.ibis = scVal;
+    this.triggerModes.sub.ibis = scVal;
     this.bagwormActive = Boolean(s.bw);
     this.chameleonActive = Boolean(s.ch);
     if (typeof s.shp === 'number') this.shieldHp = s.shp;
     if (typeof s.sb === 'number') this.shieldBrokenTimer = s.sb;
+    if (typeof s.ld === 'number') this.leadStacks = s.ld;
+    if (typeof s.lt === 'number') this.leadTimer = s.lt;
   }
 
   /**
-   * オンラインPvP用：リモートプレイヤーの滑らかな位置・回転補間（Lerp / 角度補間）
+   * オンラインPvP用：リモートプレイヤーの速度外挿（予測）＋フレームレート非依存指数補間（Lerp / 角度補間）
    */
   updateRemoteInterpolation(dt, effects) {
     if (!this.alive) return;
+    // パケット間の微小な揺らぎを最大0.12秒の速度外挿で予測し、ワープ・震えを抑制
+    this.netTarget.sincePacket = Math.min(0.18, (this.netTarget.sincePacket || 0) + dt);
+    if (this.netTarget.sincePacket <= 0.12) {
+      this.netTarget.pos.x += this.netTarget.vel.x * dt * 0.65;
+      this.netTarget.pos.z += this.netTarget.vel.z * dt * 0.65;
+    }
+
     const dist = this.position.distanceTo(this.netTarget.pos);
     if (dist > 10) {
       this.position.copy(this.netTarget.pos);
     } else {
-      const posAlpha = Math.min(1, dt * 16);
+      const posAlpha = 1 - Math.exp(-16 * dt);
       this.position.lerp(this.netTarget.pos, posAlpha);
     }
-    this.velocity.lerp(this.netTarget.vel, Math.min(1, dt * 14));
+    this.velocity.lerp(this.netTarget.vel, 1 - Math.exp(-14 * dt));
 
     let yawDiff = this.netTarget.yaw - this.yaw;
     while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
     while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-    this.yaw += yawDiff * Math.min(1, dt * 18);
-    this.pitch += (this.netTarget.pitch - this.pitch) * Math.min(1, dt * 18);
+    const rotAlpha = 1 - Math.exp(-18 * dt);
+    this.yaw += yawDiff * rotAlpha;
+    this.pitch += (this.netTarget.pitch - this.pitch) * rotAlpha;
 
     this.trionLeak = this.trion / this.maxTrion <= PHYSICS.TRION_LEAK_THRESHOLD;
     if (this.trionLeak && effects) {
@@ -634,7 +865,7 @@ export class Fighter {
         const fwd = this.getForwardVector();
         const dot = fwd.dot(toAttack);
         const isRaygust = this.shieldSource === 'raygust';
-        const mode = isRaygust ? this.getRaygustMode() : this.getShieldMode();
+        const mode = isRaygust ? this.getRaygustMode(this.shieldHand) : this.getShieldMode(this.shieldHand);
         let blockAngle = mode.blockAngleDeg || 155;
         if (this.isShieldCompact()) blockAngle = Math.min(blockAngle, 108);
         const dmgMult = mode.damageMult || 0.45;
@@ -675,7 +906,7 @@ export class Fighter {
         const fwd = this.getForwardVector();
         const dot = fwd.dot(toAttack);
         const isRaygust = this.shieldSource === 'raygust';
-        const mode = isRaygust ? this.getRaygustMode() : this.getShieldMode();
+        const mode = isRaygust ? this.getRaygustMode(this.shieldHand) : this.getShieldMode(this.shieldHand);
         let blockAngle = mode.blockAngleDeg || 155;
         if (this.isShieldCompact()) blockAngle = Math.min(blockAngle, 108);
         const dmgMult = mode.damageMult || 0.45;
@@ -719,7 +950,17 @@ export class Fighter {
     if (attacker && attacker !== this) {
       attacker.damageDealt += applied;
     }
-    if (applied > 0) this.model.triggerHitFlash();
+    if (applied > 0) {
+      this.model.triggerHitFlash();
+      // 鉛弾拘束中に一定量（35ダメージ）以上の実ダメージを受けると鉛の重りが砕けて解除
+      if (this.leadStacks > 0) {
+        this.leadDamageAccum += applied;
+        const threshold = getTriggerDef('lead_bullet').breakDamageThreshold || 35;
+        if (this.leadDamageAccum >= threshold) {
+          this.clearLeadWeights(effects);
+        }
+      }
+    }
 
     if (this.isPlayer && applied > 0 && events) {
       events.emit('playerDamaged', { amount: applied, blocked });
