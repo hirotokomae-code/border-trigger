@@ -26,7 +26,7 @@ export class GameEngine {
     this.onMatchFinished = onMatchFinished;
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.1, 240);
+    this.camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.1, 340);
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: false,
@@ -719,13 +719,16 @@ export class GameEngine {
       onAction: (actionPayload) => {
         if (this.net) this.net.sendAction(actionPayload);
       },
-      onWallDamage: (solidIndex, damage) => {
+      onWallDamage: (solidIndex, damage, solid = null) => {
         if (this.net) {
           this.net.sendAction({
             actorId: this.net.clientId,
             kind: 'wall_damage',
             solidIndex,
+            solidId: solid ? solid.id : undefined,
             damage: Math.round(damage),
+            hpAfter: solid ? Math.max(0, Math.round(solid.destructibleHp)) : undefined,
+            destroyed: solid ? Boolean(solid.destroyed) : false,
           });
         }
       },
@@ -952,9 +955,14 @@ export class GameEngine {
       }
     }
 
-    // 3. プロジェクタイル・エスクード/スパイダー設置物・エフェクト更新
+    // 3. プロジェクタイル・エスクード/スパイダー設置物・障害物振動・エフェクト更新
     this.triggers.updateDeployables(dt, this.fighters);
     this.triggers.updateProjectiles(dt, this.fighters);
+    this.physics.update(dt);
+    if (this.physics.shadowDirty) {
+      this.physics.shadowDirty = false;
+      this.renderer.shadowMap.needsUpdate = true;
+    }
     this.effects.update(dt);
 
     // 3.5 頭上3Dトリオンバーの更新（LOSレイキャスト判定を15Hzへ間引いてCPU負荷削減）

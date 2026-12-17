@@ -8,8 +8,10 @@ import { PHYSICS } from '../config/constants.js';
 export class PhysicsWorld {
   constructor() {
     this.solids = [];
-    this.halfSize = 42;
-    this.wallHeight = 10;
+    this.halfSize = 58;
+    this.wallHeight = 12;
+    this.shadowDirty = false;
+    this._shakingSolids = [];
     this._tmpA = new THREE.Vector3();
     this._tmpB = new THREE.Vector3();
     this._tmpC = new THREE.Vector3();
@@ -18,8 +20,39 @@ export class PhysicsWorld {
 
   reset(mapSize, wallHeight) {
     this.solids = [];
+    this._shakingSolids = [];
+    this.shadowDirty = false;
     this.halfSize = mapSize / 2;
     this.wallHeight = wallHeight;
+  }
+
+  /**
+   * 被弾して揺れている障害物のみ軽量に振動アニメーション更新する。
+   */
+  update(dt) {
+    if (this._shakingSolids.length === 0) return;
+    for (let i = this._shakingSolids.length - 1; i >= 0; i--) {
+      const s = this._shakingSolids[i];
+      if (!s || s.destroyed || !s.mesh) {
+        this._shakingSolids.splice(i, 1);
+        continue;
+      }
+      s.shakeTimer -= dt;
+      if (s.shakeTimer <= 0) {
+        s.shakeTimer = 0;
+        if (typeof s.baseX === 'number') {
+          s.mesh.position.set(s.baseX, s.baseY, s.baseZ);
+          if (s.edgeMesh) s.edgeMesh.position.set(s.baseX, s.baseY, s.baseZ);
+        }
+        this._shakingSolids.splice(i, 1);
+      } else if (typeof s.baseX === 'number') {
+        const amp = (s.shakeAmp || 0.08) * (s.shakeTimer / 0.16);
+        const ox = (Math.random() - 0.5) * 2 * amp;
+        const oz = (Math.random() - 0.5) * 2 * amp;
+        s.mesh.position.set(s.baseX + ox, s.baseY, s.baseZ + oz);
+        if (s.edgeMesh) s.edgeMesh.position.set(s.baseX + ox, s.baseY, s.baseZ + oz);
+      }
+    }
   }
 
   addSolid(box) {
@@ -439,17 +472,48 @@ export class PhysicsWorld {
   }
 
   /**
-   * 破壊可能な遮蔽物にダメージを与える。
+   * 破壊可能な遮蔽物にダメージを与える（段階的黒ずみ・ヒビ発光・ヒット振動・即時消滅＆破片演出）。
    */
-  damageSolid(solid, amount, scene, effects) {
+  damageSolid(solid, amount, scene, effects, hitPoint = null) {
     if (!solid || solid.destroyed || !solid.destructibleHp) return false;
+    if (amount <= 0) return false;
+
     solid.destructibleHp = Math.max(0, solid.destructibleHp - amount);
+    return this._applySolidVisualAndCollapse(solid, scene, effects, hitPoint);
+  }
+
+  /**
+   * オンラインPvP用：送信側が確定した残HP・破壊フラグへ強制同期する。
+   */
+  syncSolidDamage(solid, damage, hpAfter, forceDestroyed, scene, effects) {
+    if (!solid || solid.destroyed) return false;
+    if (typeof hpAfter === 'number' && Number.isFinite(hpAfter)) {
+      solid.destructibleHp = Math.max(0, Math.min(solid.destructibleHp || solid.maxHp, hpAfter));
+    } else if (damage > 0) {
+      solid.destructibleHp = Math.max(0, (solid.destructibleHp || 0) - damage);
+    }
+    if (forceDestroyed) solid.destructibleHp = 0;
+    return this._applySolidVisualAndCollapse(solid, scene, effects, null);
+  }
+
+  _applySolidVisualAndCollapse(solid, scene, effects, hitPoint = null) {
     const ratio = Math.max(0, solid.destructibleHp / Math.max(1, solid.maxHp));
 
-    // エスクードまたは通常破壊可能壁のダメージ発光・色変化
+    // 未損傷時は共有マテリアルを使い、初被弾時のみ軽量クローンして独立したダメージ表現を適用
+    if (!solid.isEscudo && !solid._matCloned) {
+      if (solid.mesh && solid.mesh.material) {
+        solid.mesh.material = solid.mesh.material.clone();
+        solid._baseColor = solid.mesh.material.color ? solid.mesh.material.color.clone() : new THREE.Color(0xffffff);
+      }
+      if (solid.edgeMesh && solid.edgeMesh.material) {
+        solid.edgeMesh.material = solid.edgeMesh.material.clone();
+      }
+      solid._matCloned = true;
+    }
+
     const targetMat = solid.slabMat || (solid.mesh && solid.mesh.material);
-    if (targetMat && targetMat.emissive) {
-      if (solid.isEscudo) {
+    if (targetMat) {
+      if (solid.isEscudo && targetMat.emissive) {
         if (ratio <= 0.32) {
           targetMat.emissive.setHex(0xff3b5c);
           targetMat.emissiveIntensity = 0.9;
@@ -461,8 +525,19 @@ export class PhysicsWorld {
           targetMat.emissiveIntensity = 0.65;
         }
       } else {
-        targetMat.emissive.setHex(0xff7b29);
-        targetMat.emissiveIntensity = 0.25 + (1 - ratio) * 0.55;
+        // 残りHPが減るほど焦げ・黒ずみ＋ヒビ割れ赤熱発光が強まる
+        if (targetMat.color && solid._baseColor) {
+          const shade = 0.38 + ratio * 0.62;
+          targetMat.color.copy(solid._baseColor).multiplyScalar(shade);
+        }
+        if (targetMat.emissive) {
+          targetMat.emissive.setHex(ratio <= 0.35 ? 0xff2e2e : 0xff7b29);
+          targetMat.emissiveIntensity = 0.16 + (1 - ratio) * 0.62;
+        }
+        if (solid.edgeMesh && solid.edgeMesh.material && solid.edgeMesh.material.color) {
+          solid.edgeMesh.material.color.setHex(ratio <= 0.35 ? 0xff3b5c : 0xf59e0b);
+          solid.edgeMesh.material.opacity = Math.min(1, 0.78 + (1 - ratio) * 0.22);
+        }
       }
     }
 
@@ -477,17 +552,49 @@ export class PhysicsWorld {
 
     if (solid.destructibleHp <= 0) {
       solid.destroyed = true;
-      if (solid.mesh) scene.remove(solid.mesh);
-      if (solid.edgeMesh) scene.remove(solid.edgeMesh);
+      solid.shakeTimer = 0;
+      if (solid.mesh) {
+        if (solid.mesh.castShadow) this.shadowDirty = true;
+        solid.mesh.visible = false;
+        if (solid.mesh.parent) solid.mesh.parent.remove(solid.mesh);
+        else if (scene) scene.remove(solid.mesh);
+      }
+      if (solid.edgeMesh) {
+        solid.edgeMesh.visible = false;
+        if (solid.edgeMesh.parent) solid.edgeMesh.parent.remove(solid.edgeMesh);
+        else if (scene) scene.remove(solid.edgeMesh);
+      }
       if (effects) {
         const center = new THREE.Vector3(
           (solid.minX + solid.maxX) * 0.5,
           (solid.minY + solid.maxY) * 0.5,
           (solid.minZ + solid.maxZ) * 0.5
         );
-        effects.spawnWallShatter(center, solid.color || 0x94a3b8);
+        effects.spawnWallShatter(
+          center,
+          solid.color || 0x94a3b8,
+          solid.w || (solid.maxX - solid.minX),
+          solid.h || (solid.maxY - solid.minY),
+          solid.d || (solid.maxZ - solid.minZ),
+          solid.tier || 'medium'
+        );
       }
       return true;
+    }
+
+    // 被弾時の軽い振動＋破片チップ火花
+    if (!solid.isEscudo && typeof solid.baseX === 'number') {
+      if (solid.shakeTimer <= 0) this._shakingSolids.push(solid);
+      solid.shakeTimer = 0.16;
+      solid.shakeAmp = solid.tier === 'large' ? 0.14 : 0.09;
+    }
+    if (effects && effects.spawnWallHitChips) {
+      const chipPos = hitPoint || new THREE.Vector3(
+        (solid.minX + solid.maxX) * 0.5,
+        (solid.minY + solid.maxY) * 0.5,
+        (solid.minZ + solid.maxZ) * 0.5
+      );
+      effects.spawnWallHitChips(chipPos, solid.color || 0x94a3b8);
     }
     return false;
   }
