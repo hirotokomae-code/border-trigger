@@ -221,8 +221,14 @@ function bootstrap() {
   }
 
   const qualityBtns = document.querySelectorAll('#gfx-quality-group .quality-btn');
+  const btnLiteMode = document.getElementById('btn-lite-mode');
   const syncQualityUi = (level) => {
     qualityBtns.forEach((b) => b.classList.toggle('active', b.dataset.quality === level));
+    if (btnLiteMode) {
+      const isLite = level === 'low';
+      btnLiteMode.classList.toggle('active', isLite);
+      btnLiteMode.textContent = isLite ? '⚡ 軽量: ON' : '⚡ 軽量: OFF';
+    }
   };
   syncQualityUi(engine.graphicsQuality);
   qualityBtns.forEach((btn) => {
@@ -232,6 +238,15 @@ function bootstrap() {
       syncQualityUi(level);
     });
   });
+  if (btnLiteMode) {
+    btnLiteMode.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const next = engine.graphicsQuality === 'low' ? 'medium' : 'low';
+      engine.setGraphicsQuality(next);
+      syncQualityUi(next);
+      hud.showBanner(next === 'low' ? '⚡ 軽量モード ON（影OFF・最軽量描画）' : '60FPS 標準モードに復帰');
+    });
+  }
 
   // サウンドミュート・音量・BGMトグル連携
   const btnSound = document.getElementById('btn-toggle-sound');
