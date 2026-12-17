@@ -256,7 +256,7 @@ export const TRIGGERS = {
     trionCost: 26,
     damage: 78,
     range: 145,
-    cooldown: 2.75,
+    cooldown: 4.00,
     mobilityMult: 0.45,
     scopedMoveMult: 0.55,
     hipfireSpread: 0.19,
@@ -439,7 +439,7 @@ export const TRIGGERS = {
     trionCost: 10,
     damage: 38,
     range: 120,
-    cooldown: 0.95,
+    cooldown: 1.55,
     hipfireSpread: 0.11,
     closeRangePenaltyDist: 6.0,
     closeRangeMult: 0.9,
@@ -449,8 +449,8 @@ export const TRIGGERS = {
       { id: 'hip', label: '通常照準 (1.0x)', fov: 64 },
       { id: 'scope', label: '軽量スコープ (1.8x)', fov: 36 },
     ],
-    description: '超高速連射と低消費（10ENG）を誇る軽量スナイパー。単発威力38・CD0.95秒・腰撃ち精度も高く機動戦と援護狙撃に最適。',
-    tags: ['速射CD0.95s', '省エネ10ENG', '機動スナイパー'],
+    description: '軽快な取り回しと低消費（10ENG）を誇る軽量スナイパー。単発威力38・CD1.55秒で機動戦と援護狙撃に適する。',
+    tags: ['軽量CD1.55s', '省エネ10ENG', '機動スナイパー'],
   },
 
   egret: {
@@ -464,7 +464,7 @@ export const TRIGGERS = {
     trionCost: 18,
     damage: 58,
     range: 150,
-    cooldown: 1.70,
+    cooldown: 2.60,
     hipfireSpread: 0.14,
     closeRangePenaltyDist: 8.5,
     closeRangeMult: 0.80,
@@ -474,8 +474,8 @@ export const TRIGGERS = {
       { id: 'hip', label: '通常照準 (1.0x)', fov: 64 },
       { id: 'scope', label: '長距離スコープ (2.8x)', fov: 22 },
     ],
-    description: '最長射程150mと2.8倍スコープを備える王道バランス型スナイパー。威力58・CD1.70秒で遠距離から安定して敵とエスクードを射抜ける。',
-    tags: ['最長射程150m/2.8x', 'バランス威力58', '消費18ENG/CD1.70s'],
+    description: '最長射程150mと2.8倍スコープを備える王道バランス型スナイパー。威力58・CD2.60秒で遠距離から確実に敵と障害物を射抜ける。',
+    tags: ['最長射程150m/2.8x', 'バランス威力58', '消費18ENG/CD2.60s'],
   },
 };
 
