@@ -149,11 +149,13 @@ export class AIController {
         this.lastKnownPos = targetCenter.clone();
       }
 
-      // 難易度に応じた人間らしいエイム誤差を更新
+      // 難易度に応じた人間らしいエイム誤差を更新（バッグワーム・カメレオン中の敵は捕捉精度が低下）
       this.aimErrorTimer -= dt;
       if (this.aimErrorTimer <= 0) {
         this.aimErrorTimer = 0.45 + Math.random() * 0.35;
-        const j = this.difficulty.aimJitter;
+        let j = this.difficulty.aimJitter;
+        if (this.target.bagwormActive) j *= 1.3;
+        if (this.target.chameleonActive) j *= 1.45;
         this.aimError.set(
           (Math.random() - 0.5) * 2 * j,
           (Math.random() - 0.5) * j * 0.7,
@@ -179,8 +181,9 @@ export class AIController {
 
       const toPatrol = new THREE.Vector3().subVectors(this.patrolPoint, f.position);
       toPatrol.y = 0;
-      if (toPatrol.length() < 3.5) {
-        this.patrolPoint.set((Math.random() - 0.5) * 34, 0, (Math.random() - 0.5) * 34);
+      const roamSpan = Math.max(36, (physics.halfSize || 50) * 1.45);
+      if (toPatrol.length() < 4.0) {
+        this.patrolPoint.set((Math.random() - 0.5) * roamSpan, 0, (Math.random() - 0.5) * roamSpan);
       } else {
         const desiredYaw = Math.atan2(-toPatrol.x, -toPatrol.z);
         f.yaw = this._lerpAngle(f.yaw, desiredYaw, Math.min(1, dt * 5));
@@ -223,20 +226,14 @@ export class AIController {
       const dist = f.position.distanceTo(other.position);
       const hasLOS = physics.hasLineOfSight(eye, other.getCenterPosition());
 
-      // カメレオンは目視は困難だがレーダーには映るため、中近距離(28m以内)ならAIもレーダー感知可能
-      if (other.chameleonActive) {
-        if (dist > 28) continue;
-      }
-      // バッグワーム起動中の敵は、視線が通っていて前方視界内にいない限り捕捉しにくい
+      // 原作準拠レーダー索敵：バッグワーム起動中の敵のみレーダーから消え、視界外では見失いやすい
       if (other.bagwormActive) {
         const dir = new THREE.Vector3().subVectors(other.position, f.position).normalize();
-        const inFront = fwd.dot(dir) > 0.25;
-        if (!hasLOS || (!inFront && dist > 10)) continue;
-      } else if (!hasLOS && dist > PHYSICS.RADAR_RANGE * 0.75) {
-        continue;
+        const inFront = fwd.dot(dir) > 0.3;
+        if (!hasLOS || (!inFront && dist > 8.5)) continue;
       }
-
-      const score = dist + (hasLOS ? 0 : 14);
+      // バッグワーム非起動の敵は距離・遮蔽・カメレオンに関係なくレーダーで大まかな位置を把握可能
+      const score = dist + (hasLOS ? 0 : 12) + (other.chameleonActive ? 10 : 0);
       if (score < bestScore) {
         bestScore = score;
         best = other;
