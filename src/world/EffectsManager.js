@@ -24,6 +24,83 @@ export class EffectsManager {
       this.lightPool.push({ light, age: 0, life: 0, peak: 0 });
     }
     this._lightCursor = 0;
+
+    // 高頻度パーティクル（火花・斬撃粒子・トレイル・鉛弾破片・トリオン漏れ等）用オブジェクトプール（160体）
+    // 都度 new Mesh / new Material / scene.add-remove を行わず GC スパイクを完全防止
+    this.cubePool = [];
+    for (let i = 0; i < 160; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 1,
+        toneMapped: false,
+      });
+      const mesh = new THREE.Mesh(this.cubeGeo, mat);
+      mesh.visible = false;
+      this.cubePool.push({
+        mesh,
+        mat,
+        active: false,
+        age: 0,
+        life: 0.3,
+        vel: new THREE.Vector3(),
+        gravity: 0,
+        rotX: 0,
+        rotY: 0,
+        baseScale: 1,
+        scaleX: 1,
+        scaleY: 1,
+        scaleZ: 1,
+        shrink: true,
+        bounceFloor: false,
+        baseOpacity: 0.95,
+      });
+    }
+    this._cubeCursor = 0;
+  }
+
+  _spawnPooledCube(pos, colorHex, opts = {}) {
+    // 空きスロット探索（満杯ならリングバッファ最古を再利用）
+    let slot = null;
+    for (let i = 0; i < this.cubePool.length; i++) {
+      const idx = (this._cubeCursor + i) % this.cubePool.length;
+      if (!this.cubePool[idx].active) {
+        slot = this.cubePool[idx];
+        this._cubeCursor = (idx + 1) % this.cubePool.length;
+        break;
+      }
+    }
+    if (!slot) {
+      slot = this.cubePool[this._cubeCursor];
+      this._cubeCursor = (this._cubeCursor + 1) % this.cubePool.length;
+    }
+
+    if (!slot.mesh.parent) {
+      this.scene.add(slot.mesh);
+    }
+    slot.active = true;
+    slot.age = 0;
+    slot.life = opts.life ?? 0.34;
+    slot.vel.set(opts.vx ?? 0, opts.vy ?? 0, opts.vz ?? 0);
+    slot.gravity = opts.gravity ?? 0;
+    slot.rotX = opts.rotX ?? 8;
+    slot.rotY = opts.rotY ?? 6;
+    slot.baseScale = opts.scale ?? 1;
+    slot.scaleX = opts.scaleX ?? slot.baseScale;
+    slot.scaleY = opts.scaleY ?? slot.baseScale;
+    slot.scaleZ = opts.scaleZ ?? slot.baseScale;
+    slot.shrink = opts.shrink !== false;
+    slot.bounceFloor = Boolean(opts.bounceFloor);
+    slot.baseOpacity = opts.opacity ?? 0.95;
+
+    slot.mat.color.setHex(colorHex).multiplyScalar(opts.emissiveBoost ?? 1.4);
+    slot.mat.opacity = slot.baseOpacity;
+    slot.mat.blending = opts.additive ? THREE.AdditiveBlending : THREE.NormalBlending;
+    slot.mat.depthWrite = !opts.additive;
+    slot.mesh.position.copy(pos);
+    slot.mesh.rotation.set(0, 0, 0);
+    slot.mesh.scale.set(slot.scaleX, slot.scaleY, slot.scaleZ);
+    slot.mesh.visible = true;
   }
 
   setDynamicLightsEnabled(enabled) {
@@ -55,8 +132,14 @@ export class EffectsManager {
     for (const item of this.items) {
       this.scene.remove(item.mesh);
       if (item.disposeGeo && item.mesh.geometry) item.mesh.geometry.dispose();
+      if (item.mesh.material && typeof item.mesh.material.dispose === 'function') item.mesh.material.dispose();
     }
     this.items = [];
+    for (const slot of this.cubePool) {
+      slot.active = false;
+      slot.mesh.visible = false;
+      if (slot.mesh.parent) this.scene.remove(slot.mesh);
+    }
     for (const slot of this.lightPool) {
       slot.light.visible = false;
       slot.light.intensity = 0;
@@ -239,33 +322,16 @@ export class EffectsManager {
   }
 
   _spawnSingleMote(pos, color, life = 0.35, scale = 0.7) {
-    const mat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(color).multiplyScalar(1.8),
-      transparent: true,
-      opacity: 0.95,
-      toneMapped: false,
-    });
-    const mesh = new THREE.Mesh(this.cubeGeo, mat);
-    mesh.position.copy(pos);
-    mesh.scale.setScalar(scale);
-    const vel = new THREE.Vector3(
-      (Math.random() - 0.5) * 4.5,
-      Math.random() * 2.8 + 0.5,
-      (Math.random() - 0.5) * 4.5
-    );
-    this.scene.add(mesh);
-    this.items.push({
-      mesh,
-      vel,
-      age: 0,
+    this._spawnPooledCube(pos, color, {
       life,
-      update: (it, dt, t) => {
-        it.mesh.position.addScaledVector(it.vel, dt);
-        it.mesh.rotation.x += 9 * dt;
-        it.mesh.rotation.y += 7 * dt;
-        it.mesh.scale.setScalar(Math.max(0.05, scale * (1 - t)));
-        it.mesh.material.opacity = 1 - t;
-      },
+      scale,
+      emissiveBoost: 1.8,
+      vx: (Math.random() - 0.5) * 4.5,
+      vy: Math.random() * 2.8 + 0.5,
+      vz: (Math.random() - 0.5) * 4.5,
+      rotX: 9,
+      rotY: 7,
+      opacity: 0.95,
     });
   }
 
@@ -665,39 +731,121 @@ export class EffectsManager {
   }
 
   /**
-   * ヒット時の高輝度トリオンキューブ＆火花スパーク
+   * ヒット時の高輝度トリオンキューブ＆火花スパーク（オブジェクトプール利用）
    */
   spawnHitSpark(pos, color = 0x38d9ff, count = 8) {
     for (let i = 0; i < count; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(color).multiplyScalar(1.38),
-        transparent: true,
-        opacity: 0.95,
-        toneMapped: false,
-      });
-      const mesh = new THREE.Mesh(this.cubeGeo, mat);
-      mesh.position.copy(pos);
-      const vel = new THREE.Vector3(
-        (Math.random() - 0.5) * 11,
-        Math.random() * 5.5 + 1.8,
-        (Math.random() - 0.5) * 11
-      );
-      this.scene.add(mesh);
-      this.items.push({
-        mesh,
-        vel,
-        age: 0,
+      this._spawnPooledCube(pos, color, {
         life: 0.32 + Math.random() * 0.18,
-        update: (it, dt, t) => {
-          it.vel.y -= 17 * dt;
-          it.mesh.position.addScaledVector(it.vel, dt);
-          it.mesh.rotation.x += 10 * dt;
-          it.mesh.rotation.y += 8 * dt;
-          it.mesh.scale.setScalar(Math.max(0.05, 1 - t));
-          it.mesh.material.opacity = 1 - t;
-        },
+        scale: 1.0,
+        emissiveBoost: 1.38,
+        gravity: 17,
+        vx: (Math.random() - 0.5) * 11,
+        vy: Math.random() * 5.5 + 1.8,
+        vz: (Math.random() - 0.5) * 11,
+        rotX: 10,
+        rotY: 8,
+        opacity: 0.95,
       });
     }
+  }
+
+  /**
+   * レッドバレット（鉛弾）命中時の鈍く重い金属衝撃＆暗紫ショック波演出
+   */
+  spawnLeadImpact(pos) {
+    const ringGeo = new THREE.RingGeometry(0.18, 0.36, 14);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0x6d28d9,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.position.copy(pos);
+    ring.rotation.x = -Math.PI / 2;
+    this.scene.add(ring);
+    this.items.push({
+      mesh: ring,
+      age: 0,
+      life: 0.36,
+      disposeGeo: true,
+      update: (it, _dt, t) => {
+        it.mesh.scale.setScalar(1 + t * 3.4);
+        it.mesh.material.opacity = (1 - t) * 0.85;
+      },
+    });
+
+    for (let i = 0; i < 10; i++) {
+      this._spawnPooledCube(pos, i % 3 === 0 ? 0x5b21b6 : 0x16141f, {
+        life: 0.48 + Math.random() * 0.2,
+        scale: 0.95 + Math.random() * 0.65,
+        emissiveBoost: 1.0,
+        gravity: 26,
+        vx: (Math.random() - 0.5) * 6.0,
+        vy: Math.random() * 2.5 + 0.4,
+        vz: (Math.random() - 0.5) * 6.0,
+        rotX: 6,
+        rotY: 5,
+        shrink: false,
+        opacity: 0.95,
+      });
+    }
+  }
+
+  /**
+   * 鉛の重りが砕けて解除された時の破片飛散演出（オブジェクトプール利用）
+   */
+  spawnLeadShatter(pos) {
+    const tmp = new THREE.Vector3();
+    for (let i = 0; i < 16; i++) {
+      tmp.set(
+        pos.x + (Math.random() - 0.5) * 0.6,
+        pos.y + (Math.random() - 0.5) * 1.1,
+        pos.z + (Math.random() - 0.5) * 0.6
+      );
+      this._spawnPooledCube(tmp, i % 4 === 0 ? 0x7c3aed : 0x1e1b29, {
+        life: 0.52 + Math.random() * 0.2,
+        scale: 1.1 + Math.random() * 0.9,
+        emissiveBoost: 1.0,
+        gravity: 24,
+        vx: (Math.random() - 0.5) * 10.5,
+        vy: Math.random() * 5.2 + 1.5,
+        vz: (Math.random() - 0.5) * 10.5,
+        rotX: 9,
+        rotY: 7,
+        opacity: 0.95,
+      });
+    }
+  }
+
+  /**
+   * 鉛弾拘束中の重い足音・沈み込みダスト演出
+   */
+  spawnLeadDust(pos) {
+    const geo = new THREE.RingGeometry(0.14, 0.34, 12);
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0x3b2f4a,
+      transparent: true,
+      opacity: 0.55,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.copy(pos);
+    mesh.rotation.x = -Math.PI / 2;
+    this.scene.add(mesh);
+    this.items.push({
+      mesh,
+      age: 0,
+      life: 0.34,
+      disposeGeo: true,
+      update: (it, _dt, t) => {
+        it.mesh.scale.setScalar(1 + t * 2.2);
+        it.mesh.material.opacity = (1 - t) * 0.55;
+      },
+    });
   }
 
   /**
@@ -736,120 +884,78 @@ export class EffectsManager {
   }
 
   /**
-   * HP30%以下のトリオン漏出（視認性の高いオレンジ／アンバーの発光キューブ）
+   * HP30%以下のトリオン漏出（オブジェクトプール利用）
    */
   spawnTrionLeak(pos) {
+    const tmp = new THREE.Vector3();
     for (let i = 0; i < 2; i++) {
       const isCore = i === 0;
-      const mat = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(isCore ? 0xff8c2b : 0xffbd4a).multiplyScalar(1.35),
-        transparent: true,
-        opacity: 0.9,
-        toneMapped: false,
-      });
-      const mesh = new THREE.Mesh(this.cubeGeo, mat);
-      mesh.position.set(
+      tmp.set(
         pos.x + (Math.random() - 0.5) * 0.72,
         pos.y + (Math.random() - 0.35) * 0.8,
         pos.z + (Math.random() - 0.5) * 0.72
       );
-      const baseScale = isCore ? 0.55 : 0.9;
-      mesh.scale.setScalar(baseScale);
-      const vel = new THREE.Vector3(
-        (Math.random() - 0.5) * 1.8,
-        1.5 + Math.random() * 2.1,
-        (Math.random() - 0.5) * 1.8
-      );
-      this.scene.add(mesh);
-
-      this.items.push({
-        mesh,
-        vel,
-        age: 0,
+      this._spawnPooledCube(tmp, isCore ? 0xff8c2b : 0xffbd4a, {
         life: 0.55 + Math.random() * 0.25,
-        update: (it, dt, t) => {
-          it.mesh.position.addScaledVector(it.vel, dt);
-          it.mesh.rotation.y += 5 * dt;
-          it.mesh.rotation.x += 3 * dt;
-          it.mesh.material.opacity = (1 - t) * 0.88;
-          it.mesh.scale.setScalar(baseScale * (1 - t * 0.65));
-        },
+        scale: isCore ? 0.55 : 0.9,
+        emissiveBoost: 1.35,
+        vx: (Math.random() - 0.5) * 1.8,
+        vy: 1.5 + Math.random() * 2.1,
+        vz: (Math.random() - 0.5) * 1.8,
+        rotX: 3,
+        rotY: 5,
+        opacity: 0.88,
       });
     }
   }
 
   /**
-   * バッグワーム起動時のデジタルクローキング粒子
+   * バッグワーム起動時のデジタルクローキング粒子（オブジェクトプール利用）
    */
   spawnCloakParticle(pos) {
-    const mat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(0x9b6dff).multiplyScalar(1.6),
-      transparent: true,
-      opacity: 0.72,
-      toneMapped: false,
-    });
-    const mesh = new THREE.Mesh(this.cubeGeo, mat);
-    mesh.position.set(
+    const tmp = new THREE.Vector3(
       pos.x + (Math.random() - 0.5) * 0.85,
       pos.y + (Math.random() - 0.5) * 1.1,
       pos.z + (Math.random() - 0.5) * 0.85
     );
-    mesh.scale.set(0.55, 0.25, 0.55);
-    this.scene.add(mesh);
-
-    this.items.push({
-      mesh,
-      age: 0,
+    this._spawnPooledCube(tmp, 0x9b6dff, {
       life: 0.42,
-      update: (it, dt, t) => {
-        it.mesh.position.y += 1.2 * dt;
-        it.mesh.material.opacity = (1 - t) * 0.72;
-      },
+      scaleX: 0.55,
+      scaleY: 0.25,
+      scaleZ: 0.55,
+      emissiveBoost: 1.6,
+      vy: 1.2,
+      rotX: 0,
+      rotY: 0,
+      shrink: false,
+      opacity: 0.72,
     });
   }
 
   /**
-   * 破壊可能な遮蔽物が崩れるデブリ演出
+   * 破壊可能な遮蔽物が崩れるデブリ演出（オブジェクトプール利用）
    */
   spawnWallShatter(center, color = 0x94a3b8) {
+    const tmp = new THREE.Vector3();
     for (let i = 0; i < 18; i++) {
-      const mat = new THREE.MeshStandardMaterial({
-        color,
-        emissive: 0xff8833,
-        emissiveIntensity: 0.55,
-        transparent: true,
-        opacity: 1,
-      });
-      const mesh = new THREE.Mesh(this.cubeGeo, mat);
-      mesh.scale.setScalar(2.4 + Math.random() * 1.8);
-      mesh.position.set(
+      tmp.set(
         center.x + (Math.random() - 0.5) * 2.2,
         center.y + (Math.random() - 0.5) * 1.6,
         center.z + (Math.random() - 0.5) * 2.2
       );
-      const vel = new THREE.Vector3(
-        (Math.random() - 0.5) * 13,
-        3.5 + Math.random() * 8.5,
-        (Math.random() - 0.5) * 13
-      );
-      this.scene.add(mesh);
-
-      this.items.push({
-        mesh,
-        vel,
-        age: 0,
+      this._spawnPooledCube(tmp, color, {
         life: 0.85 + Math.random() * 0.35,
-        update: (it, dt, t) => {
-          it.vel.y -= 20 * dt;
-          it.mesh.position.addScaledVector(it.vel, dt);
-          if (it.mesh.position.y < 0.2) {
-            it.mesh.position.y = 0.2;
-            it.vel.y *= -0.35;
-          }
-          it.mesh.rotation.x += 6 * dt;
-          it.mesh.rotation.z += 5 * dt;
-          it.mesh.material.opacity = 1 - t;
-        },
+        scale: 2.2 + Math.random() * 1.5,
+        emissiveBoost: 1.15,
+        gravity: 20,
+        vx: (Math.random() - 0.5) * 13,
+        vy: 3.5 + Math.random() * 8.5,
+        vz: (Math.random() - 0.5) * 13,
+        rotX: 6,
+        rotY: 5,
+        shrink: false,
+        bounceFloor: true,
+        opacity: 1,
       });
     }
   }
@@ -1031,6 +1137,34 @@ export class EffectsManager {
       }
     }
 
+    // プール済みキューブパーティクルの一括高速更新（ゼロアロケーション）
+    for (let i = 0; i < this.cubePool.length; i++) {
+      const p = this.cubePool[i];
+      if (!p.active) continue;
+      p.age += dt;
+      if (p.age >= p.life) {
+        p.active = false;
+        p.mesh.visible = false;
+        continue;
+      }
+      const t = p.age / p.life;
+      if (p.gravity !== 0) p.vel.y -= p.gravity * dt;
+      p.mesh.position.x += p.vel.x * dt;
+      p.mesh.position.y += p.vel.y * dt;
+      p.mesh.position.z += p.vel.z * dt;
+      if (p.bounceFloor && p.mesh.position.y < 0.2) {
+        p.mesh.position.y = 0.2;
+        p.vel.y *= -0.35;
+      }
+      p.mesh.rotation.x += p.rotX * dt;
+      p.mesh.rotation.y += p.rotY * dt;
+      if (p.shrink) {
+        const s = Math.max(0.05, 1 - t);
+        p.mesh.scale.set(p.scaleX * s, p.scaleY * s, p.scaleZ * s);
+      }
+      p.mat.opacity = (1 - t) * p.baseOpacity;
+    }
+
     for (let i = this.items.length - 1; i >= 0; i--) {
       const it = this.items[i];
       it.age += dt;
@@ -1039,7 +1173,7 @@ export class EffectsManager {
       if (it.age >= it.life) {
         this.scene.remove(it.mesh);
         if (it.disposeGeo && it.mesh.geometry) it.mesh.geometry.dispose();
-        if (it.mesh.material) it.mesh.material.dispose();
+        if (it.mesh.material && typeof it.mesh.material.dispose === 'function') it.mesh.material.dispose();
         this.items.splice(i, 1);
       }
     }

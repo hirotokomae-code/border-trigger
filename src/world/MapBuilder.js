@@ -50,7 +50,8 @@ export class MapBuilder {
     const sun = new THREE.DirectionalLight(mapDef.dirLight, mapDef.dirIntensity * 1.25 * lightScale);
     sun.position.set(34, 62, 28);
     sun.castShadow = !isBlackout;
-    sun.shadow.mapSize.set(2048, 2048);
+    // シャドウマップを 1024x1024 に最適化しGPU負荷を大幅削減（太陽光1灯のみ影生成）
+    sun.shadow.mapSize.set(1024, 1024);
     sun.shadow.camera.near = 10;
     sun.shadow.camera.far = 160;
     const sc = mapDef.size * 0.62;
@@ -103,40 +104,68 @@ export class MapBuilder {
     group.add(floor);
 
     // =========================================================
-    // 3. 外周ウォール（ネオンライン＋デジタルスタンド）
+    // 3. 外周ウォール（装甲ベース＋半透明エネルギー障壁グリッドバリア）
     // =========================================================
     const half = mapDef.size / 2;
     const h = mapDef.wallHeight;
+    const baseWallH = 2.2;
     const wallMat = new THREE.MeshStandardMaterial({
-      color: mapDef.id === 'cyber_arena' ? 0x07182c : 0x1e2838,
+      color: mapDef.id === 'cyber_arena' ? 0x091c34 : 0x1e293b,
       roughness: 0.42,
-      metalness: 0.45,
-      transparent: true,
-      opacity: 0.9,
+      metalness: 0.52,
     });
     const borderEdgeMat = new THREE.LineBasicMaterial({
-      color: mapDef.id === 'cyber_arena' ? 0x38e8ff : 0x64748b,
+      color: mapDef.id === 'cyber_arena' ? 0x38e8ff : 0x60a5fa,
       transparent: true,
-      opacity: 0.8,
+      opacity: 0.85,
     });
+    const barrierColor = mapDef.id === 'cyber_arena' ? 0x38e8ff : mapDef.id === 'shopping_mall' ? 0x34f5a8 : 0x60a5fa;
+    const barrierMat = this._createEnergyBarrierMaterial(barrierColor, animatedProps);
 
     const wallSpecs = [
-      { x: 0, z: -half, w: mapDef.size, d: 0.7 },
-      { x: 0, z: half, w: mapDef.size, d: 0.7 },
-      { x: -half, z: 0, w: 0.7, d: mapDef.size },
-      { x: half, z: 0, w: 0.7, d: mapDef.size },
+      { x: 0, z: -half, w: mapDef.size, d: 0.7, ry: 0 },
+      { x: 0, z: half, w: mapDef.size, d: 0.7, ry: Math.PI },
+      { x: -half, z: 0, w: 0.7, d: mapDef.size, ry: Math.PI / 2 },
+      { x: half, z: 0, w: 0.7, d: mapDef.size, ry: -Math.PI / 2 },
     ];
 
     for (const w of wallSpecs) {
-      const geo = new THREE.BoxGeometry(w.w, h, w.d);
-      const mesh = new THREE.Mesh(geo, wallMat);
-      mesh.position.set(w.x, h / 2, w.z);
-      mesh.receiveShadow = true;
-      group.add(mesh);
+      // 低めの装甲パラペット土台
+      const baseGeo = new THREE.BoxGeometry(w.w, baseWallH, w.d);
+      const baseMesh = new THREE.Mesh(baseGeo, wallMat);
+      baseMesh.position.set(w.x, baseWallH / 2, w.z);
+      baseMesh.receiveShadow = true;
+      group.add(baseMesh);
 
-      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo), borderEdgeMat);
-      edges.position.copy(mesh.position);
+      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(baseGeo), borderEdgeMat);
+      edges.position.copy(baseMesh.position);
       group.add(edges);
+
+      // エリア境界を明確に示す半透明エネルギーグリッド障壁（上段）
+      const span = Math.max(w.w, w.d);
+      const barrierH = Math.max(4.5, h - baseWallH + 2.0);
+      const barrierMesh = new THREE.Mesh(new THREE.PlaneGeometry(span, barrierH), barrierMat);
+      barrierMesh.position.set(w.x, baseWallH + barrierH * 0.5, w.z);
+      barrierMesh.rotation.y = w.ry;
+      group.add(barrierMesh);
+    }
+
+    // 4隅の境界エネルギー発生パイロン（防衛拠点風の角柱＋発光コア）
+    const pylonMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.38, metalness: 0.65 });
+    const pylonCoreMat = new THREE.MeshBasicMaterial({ color: barrierColor });
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const pylon = new THREE.Mesh(new THREE.BoxGeometry(1.4, h + 1.5, 1.4), pylonMat);
+        pylon.position.set(sx * (half - 0.2), (h + 1.5) * 0.5, sz * (half - 0.2));
+        const core = new THREE.Mesh(new THREE.BoxGeometry(0.32, h + 0.8, 1.52), pylonCoreMat);
+        core.position.copy(pylon.position);
+        group.add(pylon, core);
+      }
+    }
+
+    // 遠景パノラマ・スカイライン＆防衛基地シルエット（全マップで広大な世界観を演出）
+    if (!isBlackout) {
+      this._buildDistantSkyline(group, mapDef);
     }
 
     // =========================================================
@@ -147,6 +176,22 @@ export class MapBuilder {
     const buildingTexB = ProceduralTextures.buildingFacade('#fde68a');
     const buildingRoughTex = ProceduralTextures.buildingRoughness();
     const roofBeaconMats = [];
+    // 建築ディテール用の軽量共有マテリアル（ドロー負荷とVRAMを抑制）
+    const trimArmorMat = new THREE.MeshStandardMaterial({
+      color: mapDef.id === 'cyber_arena' ? 0x122b49 : 0x334155,
+      roughness: 0.42,
+      metalness: 0.58,
+    });
+    const hvacMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.55, metalness: 0.42 });
+    const railMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.35, metalness: 0.72 });
+    const accentGlowMat = new THREE.MeshBasicMaterial({
+      color: mapDef.id === 'cyber_arena' ? 0x38e8ff : mapDef.id === 'shopping_mall' ? 0x34f5a8 : 0x7dd3fc,
+    });
+    const coverCapMat = new THREE.MeshStandardMaterial({
+      color: mapDef.id === 'cyber_arena' ? 0x0e2a47 : 0x263447,
+      roughness: 0.38,
+      metalness: 0.62,
+    });
 
     mapDef.solids.forEach((s, idx) => {
       const geo = new THREE.BoxGeometry(s.w, s.h, s.d);
@@ -194,27 +239,52 @@ export class MapBuilder {
         group.add(edgeMesh);
       }
 
-      // 市街地のビル屋上に空調機・アンテナ・点滅する赤い航空障害灯を追加
-      if (mapDef.id === 'urban_city' && !s.destructibleHp && s.h >= 4.0 && s.w >= 8) {
+      // 建築物・遮蔽物の3Dディテールアップ（屋上手すり・空調室外機・装甲リブ・サイバー発光帯）
+      if (!s.destructibleHp) {
         const roofY = s.y + s.h * 0.5;
-        const roofUnit = new THREE.Mesh(
-          new THREE.BoxGeometry(2.2, 0.9, 1.8),
-          new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.6, metalness: 0.35 })
-        );
-        roofUnit.position.set(s.x - s.w * 0.25, roofY + 0.45, s.z - s.d * 0.2);
-        roofUnit.castShadow = true;
-        group.add(roofUnit);
+        if (s.h >= 3.5 && (s.w >= 4.5 || s.d >= 4.5)) {
+          // 屋上の外周パラペット・安全手すり（全高層建物・拠点構造物に立体感を付与）
+          const railH = 0.34;
+          const railT = 0.14;
+          const rN = new THREE.Mesh(new THREE.BoxGeometry(s.w + 0.08, railH, railT), railMat);
+          rN.position.set(s.x, roofY + railH * 0.5, s.z - s.d * 0.5 + railT * 0.5);
+          const rS = rN.clone();
+          rS.position.z = s.z + s.d * 0.5 - railT * 0.5;
+          const rW = new THREE.Mesh(new THREE.BoxGeometry(railT, railH, Math.max(0.5, s.d - 0.1)), railMat);
+          rW.position.set(s.x - s.w * 0.5 + railT * 0.5, roofY + railH * 0.5, s.z);
+          const rE = rW.clone();
+          rE.position.x = s.x + s.w * 0.5 - railT * 0.5;
+          group.add(rN, rS, rW, rE);
 
-        const antenna = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.03, 0.05, 2.8, 6),
-          new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.7, roughness: 0.3 })
-        );
-        antenna.position.set(s.x + s.w * 0.34, roofY + 1.4, s.z + s.d * 0.3);
-        const beaconMat = new THREE.MeshBasicMaterial({ color: 0xff3b5c });
-        const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), beaconMat);
-        beacon.position.set(s.x + s.w * 0.34, roofY + 2.85, s.z + s.d * 0.3);
-        group.add(antenna, beacon);
-        roofBeaconMats.push({ mat: beaconMat, offset: idx * 0.9 });
+          // 建物上部をぐるっと囲む発光アクセントライン
+          const band = new THREE.Mesh(new THREE.BoxGeometry(s.w + 0.12, 0.12, s.d + 0.12), accentGlowMat);
+          band.position.set(s.x, roofY - 0.22, s.z);
+          group.add(band);
+
+          // 屋上の空調室外機＆アンテナ＋航空障害灯（広い屋上のみ）
+          if (s.w >= 7.0 && s.d >= 6.0) {
+            const hvac = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.88, 1.6), hvacMat);
+            hvac.position.set(s.x - s.w * 0.24, roofY + 0.44, s.z - s.d * 0.2);
+            const hvacFan = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.12, 10), trimArmorMat);
+            hvacFan.position.set(s.x - s.w * 0.24 - 0.42, roofY + 0.90, s.z - s.d * 0.2);
+            group.add(hvac, hvacFan);
+
+            const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.055, 2.8, 6), railMat);
+            antenna.position.set(s.x + s.w * 0.34, roofY + 1.4, s.z + s.d * 0.3);
+            const beaconMat = new THREE.MeshBasicMaterial({ color: 0xff3b5c });
+            const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 8), beaconMat);
+            beacon.position.set(s.x + s.w * 0.34, roofY + 2.85, s.z + s.d * 0.3);
+            group.add(antenna, beacon);
+            roofBeaconMats.push({ mat: beaconMat, offset: idx * 0.9 });
+          }
+        } else if (s.h >= 1.2 && s.h < 3.5 && (s.w >= 2.2 || s.d >= 2.2)) {
+          // 中・低遮蔽物：防衛拠点風の装甲天板キャップ＋発光トリムライン
+          const cap = new THREE.Mesh(new THREE.BoxGeometry(s.w + 0.12, 0.16, s.d + 0.12), coverCapMat);
+          cap.position.set(s.x, roofY + 0.04, s.z);
+          const trim = new THREE.Mesh(new THREE.BoxGeometry(s.w + 0.14, 0.06, s.d + 0.14), accentGlowMat);
+          trim.position.set(s.x, roofY - 0.18, s.z);
+          group.add(cap, trim);
+        }
       }
 
       physics.addSolid({
@@ -827,5 +897,95 @@ export class MapBuilder {
     animatedProps.push((_dt, elapsed) => {
       waterMat.emissiveIntensity = 0.38 + Math.sin(elapsed * 2.1) * 0.1;
     });
+  }
+
+  /**
+   * ステージ境界（エリア外）を明示する半透明ホログラム・グリッド障壁シェーダー
+   */
+  static _createEnergyBarrierMaterial(colorHex, animatedProps) {
+    const mat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uTime: { value: 0 },
+        uColor: { value: new THREE.Color(colorHex) },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform vec3 uColor;
+        varying vec2 vUv;
+
+        void main() {
+          vec2 g = abs(fract(vUv * vec2(32.0, 5.0) - 0.5) - 0.5);
+          float gridLine = 1.0 - smoothstep(0.0, 0.055, min(g.x, g.y));
+          float scan = exp(-abs(vUv.y - fract(uTime * 0.22)) * 18.0) * 0.45;
+          float bottomEdge = smoothstep(0.18, 0.0, vUv.y) * 0.65;
+          float topFade = smoothstep(1.0, 0.22, vUv.y);
+          float alpha = (0.04 + gridLine * 0.24 + scan + bottomEdge) * topFade;
+          gl_FragColor = vec4(uColor * (1.1 + scan * 1.4), clamp(alpha, 0.0, 0.68));
+        }
+      `,
+    });
+    animatedProps.push((_dt, elapsed) => {
+      mat.uniforms.uTime.value = elapsed;
+    });
+    return mat;
+  }
+
+  /**
+   * 全ステージの周囲360度に配置する遠景都市スカイライン／防衛基地ウォールシルエット
+   */
+  static _buildDistantSkyline(group, mapDef) {
+    const half = mapDef.size / 2;
+    const isCyber = mapDef.id === 'cyber_arena';
+    const towerMat = new THREE.MeshStandardMaterial({
+      color: isCyber ? 0x071528 : 0x10192b,
+      emissive: new THREE.Color(isCyber ? 0x082a45 : 0x0b172b),
+      emissiveIntensity: 0.42,
+      roughness: 0.72,
+      metalness: 0.35,
+    });
+    const winBandMat = new THREE.MeshBasicMaterial({
+      color: isCyber ? 0x38d9ff : 0x93c5fd,
+      transparent: true,
+      opacity: 0.52,
+    });
+    const beaconMat = new THREE.MeshBasicMaterial({ color: isCyber ? 0x34f5a8 : 0xff4d6d });
+
+    const count = 24;
+    for (let i = 0; i < count; i++) {
+      const ang = (i / count) * Math.PI * 2;
+      const dist = half + 20 + (i % 3) * 11;
+      const bw = 6.5 + (i % 4) * 3.2;
+      const bd = 6.5 + ((i + 2) % 3) * 2.8;
+      const bh = isCyber ? 16 + (i % 4) * 7 : 18 + (i % 5) * 9;
+      const x = Math.cos(ang) * dist;
+      const z = Math.sin(ang) * dist;
+
+      const tower = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), towerMat);
+      tower.position.set(x, bh * 0.5 - 1, z);
+      tower.rotation.y = -ang;
+      group.add(tower);
+
+      const band = new THREE.Mesh(new THREE.BoxGeometry(bw + 0.15, 0.38, bd + 0.15), winBandMat);
+      band.position.set(x, bh * 0.74, z);
+      band.rotation.y = -ang;
+      group.add(band);
+
+      if (i % 3 === 0) {
+        const dot = new THREE.Mesh(new THREE.SphereGeometry(0.28, 6, 6), beaconMat);
+        dot.position.set(x, bh - 0.4, z);
+        group.add(dot);
+      }
+    }
   }
 }
