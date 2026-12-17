@@ -13,16 +13,48 @@ export class TriggerSystem {
     this.effects = effects;
     this.events = events;
     this.projectiles = [];
+    this._projectilePool = [];
     this.escudos = [];
     this.wireZones = [];
     this.pvpCallbacks = null;
   }
 
+  _acquireProjectile(options) {
+    let proj = this._projectilePool.pop();
+    if (proj) {
+      proj.reset(options);
+    } else {
+      proj = new Projectile(options);
+    }
+    if (!proj.mesh.parent) {
+      this.scene.add(proj.mesh);
+    }
+    this.projectiles.push(proj);
+    return proj;
+  }
+
+  _releaseProjectile(proj) {
+    proj.alive = false;
+    proj.target = null;
+    proj.owner = null;
+    proj.pvpCallbacks = null;
+    proj.mesh.visible = false;
+    if (this._projectilePool.length < 96) {
+      this._projectilePool.push(proj);
+    } else if (proj.mesh.parent) {
+      this.scene.remove(proj.mesh);
+    }
+  }
+
   clear() {
     for (const p of this.projectiles) {
-      this.scene.remove(p.mesh);
+      if (p.mesh.parent) this.scene.remove(p.mesh);
+    }
+    for (const p of this._projectilePool) {
+      if (p.mesh.parent) this.scene.remove(p.mesh);
     }
     this.projectiles = [];
+    this._projectilePool = [];
     for (const e of this.escudos) {
       if (e.mesh) this.scene.remove(e.mesh);
       if (e.solid) e.solid.destroyed = true;
@@ -128,8 +160,8 @@ export class TriggerSystem {
           shieldSource = 'shield';
         }
       } else if (def.category === TRIGGER_CATEGORIES.HYBRID) {
-        // レイガスト：モードに応じてシールド展開 or ブレード斬撃
-        const rMode = fighter.getRaygustMode();
+        // レイガスト：モードに応じてシールド展開 or ブレード斬撃（手別に独立管理）
+        const rMode = fighter.getRaygustMode(h.hand);
         if (rMode.id === 'shield') {
           fighter.charging[h.hand] = false;
           fighter.chargeTime[h.hand] = 0;
@@ -145,10 +177,10 @@ export class TriggerSystem {
             shieldSource = 'raygust';
           }
         } else {
-          this._handleMelee(fighter, h, def, dt, allFighters, aimAssistEnabled);
+          this._handleMelee(fighter, h, def, dt, allFighters, aimAssistEnabled, input);
         }
       } else if (def.category === TRIGGER_CATEGORIES.MELEE) {
-        this._handleMelee(fighter, h, def, dt, allFighters, aimAssistEnabled);
+        this._handleMelee(fighter, h, def, dt, allFighters, aimAssistEnabled, input);
       } else if (def.category === TRIGGER_CATEGORIES.SHOOTER) {
         this._handleShooter(fighter, h, def, dt, aimTargetPoint);
       } else if (def.category === TRIGGER_CATEGORIES.SNIPER) {
@@ -213,9 +245,46 @@ export class TriggerSystem {
   }
 
   /**
-   * 弧月・スコーピオンの近接斬撃処理（短押し連続斬撃 / 長押しチャージ斬撃・両手スコーピオン時はマンティス！）
+   * 原作準拠パッシブ連動：レイガスト＋スラスター同時選択時の Shift ステップを自動的にスラスター突進へ強化。
+   * スラスター冷却中・エネルギー不足時は false を返し、通常ステップへ安全にフォールバックする。
    */
-  _handleMelee(fighter, h, def, dt, allFighters, aimAssistEnabled = false) {
+  tryTriggerLinkedThruster(fighter, moveInput) {
+    if (!fighter || !fighter.alive) return false;
+    if (fighter.switchLockTimer > 0 || fighter.stepTimer > 0) return false;
+    const thrusterHand = fighter.getThrusterLinkedHand();
+    if (!thrusterHand) return false;
+    const def = getTriggerDef('thruster');
+    if (fighter.cooldowns[thrusterHand] > 0) return false;
+    if (!fighter.hasEnergy(def.trionCost)) {
+      if (fighter.isPlayer && this.events) {
+        this.events.emit('banner', { text: `エネルギー不足で通常ステップ（スラスター必要 ${def.trionCost} ENG）` });
+      }
+      return false;
+    }
+    this._executeThruster(fighter, thrusterHand, def, moveInput, true);
+    return true;
+  }
+
+  /**
+   * グラスホッパー起動中の Shift 入力ショートカット：即座にグラスホッパー「高速ステップ（水平回避）」を発動。
+   */
+  tryTriggerGrasshopperStep(fighter, moveInput) {
+    if (!fighter || !fighter.alive) return false;
+    if (fighter.switchLockTimer > 0 || fighter.stepTimer > 0 || fighter.leadStacks > 0) return false;
+    const ghHand = fighter.getActiveGrasshopperHand ? fighter.getActiveGrasshopperHand() : null;
+    if (!ghHand) return false;
+    const def = getTriggerDef('grasshopper');
+    if (fighter.cooldowns[ghHand] > 0) return false;
+    return this._executeGrasshopper(fighter, ghHand, def, moveInput, 'step');
+  }
+
+  /**
+   * 弧月・スコーピオン・レイガスト(ブレード)の近接斬撃処理。
+   * ・弧月＋旋空 連動時：弧月の長押しチャージで片手操作のまま「旋空弧月」が自動発動！
+   * ・レイガスト＋スラスター 連動時：レイガスト強斬撃時にスラスター高速踏み込みが自動連動！
+   * ・両手スコーピオン時：長押しチャージで「マンティス」発動！
+   */
+  _handleMelee(fighter, h, def, dt, allFighters, aimAssistEnabled = false, input = null) {
     if (fighter.cooldowns[h.hand] > 0) {
       fighter.charging[h.hand] = false;
       fighter.chargeTime[h.hand] = 0;
@@ -224,6 +293,8 @@ export class TriggerSystem {
     }
 
     const mantisReady = def.id === 'scorpion' && fighter.hasDualScorpionActive();
+    const senkuHand = def.id === 'kogetsu' ? fighter.getSenkuLinkedHand() : null;
+    const thrusterHand = def.id === 'raygust' ? fighter.getThrusterLinkedHand() : null;
     const requiredCharge = mantisReady ? (def.mantisChargeTime || 0.42) : def.chargeTime;
 
     if (h.pressed) {
@@ -241,6 +312,28 @@ export class TriggerSystem {
       fighter.charging[h.hand] = false;
       fighter.chargeTime[h.hand] = 0;
       fighter.chargeProgress[h.hand] = 0;
+
+      // 1. 弧月＋旋空 片手連動（長押しチャージで旋空弧月を自動発動）
+      if (senkuHand && isHeavy) {
+        const senkuDef = getTriggerDef('senku');
+        if (fighter.cooldowns[senkuHand] <= 0 && fighter.hasEnergy(senkuDef.trionCost)) {
+          this._executeSenku(fighter, senkuHand, senkuDef, allFighters, true);
+          return;
+        }
+        if (fighter.cooldowns[senkuHand] <= 0 && !fighter.hasEnergy(senkuDef.trionCost) && fighter.isPlayer && this.events) {
+          this.events.emit('banner', { text: `エネルギー不足で通常強斬撃（旋空必要 ${senkuDef.trionCost} ENG）` });
+        }
+      }
+
+      // 2. レイガスト＋スラスター 片手連動（ブレード長押し強斬撃でジェット突進踏み込みを自動連動）
+      if (thrusterHand && isHeavy) {
+        const thDef = getTriggerDef('thruster');
+        if (fighter.cooldowns[thrusterHand] <= 0 && fighter.hasEnergy(thDef.trionCost) && fighter.stepTimer <= 0) {
+          this._executeThruster(fighter, thrusterHand, thDef, input || { forward: 1, right: 0 }, true, true);
+        }
+      }
+
+      // 3. 両手スコーピオン マンティス
       if (mantisReady && isHeavy) {
         this._executeMantisSlash(fighter, h.hand, def, allFighters, aimAssistEnabled);
       } else {
@@ -542,7 +635,7 @@ export class TriggerSystem {
    * アステロイド・ハウンド・メテオラ・バイパーの射撃処理
    */
   _handleShooter(fighter, h, def, dt, aimTargetPoint) {
-    const mode = fighter.getShooterMode(def.id);
+    const mode = fighter.getShooterMode(def.id, h.hand);
     // バイパーは3種カーブモードすべてで短押し連射＆長押し斉射の両方を自然に使える
     const isSalvo = !def.curved && mode && mode.id === 'salvo';
     const reloadMult = fighter.derived.reloadMult;
@@ -635,16 +728,26 @@ export class TriggerSystem {
   _handleSniper(fighter, h, def, allFighters, aimTargetPoint) {
     if (!h.pressed || fighter.cooldowns[h.hand] > 0) return;
 
-    if (!fighter.hasEnergy(def.trionCost)) {
+    const reloadMult = fighter.derived.reloadMult;
+    const leadHand = fighter.getLeadBulletLinkedHand ? fighter.getLeadBulletLinkedHand() : null;
+    const isLead = Boolean(leadHand && leadHand !== h.hand);
+    const lbDef = isLead ? getTriggerDef('lead_bullet') : null;
+    const totalCost = def.trionCost + (isLead ? (lbDef.extraSniperCost || 10) : 0);
+
+    if (!fighter.hasEnergy(totalCost)) {
       if (fighter.isPlayer && this.events) {
-        this.events.emit('banner', { text: `エネルギー不足！（アイビス必要 ${def.trionCost} ENG）` });
+        this.events.emit('banner', {
+          text: isLead
+            ? `エネルギー不足！（鉛弾狙撃必要 ${totalCost} ENG）`
+            : `エネルギー不足！（${def.name}必要 ${totalCost} ENG）`,
+        });
       }
       return;
     }
 
-    const reloadMult = fighter.derived.reloadMult;
     fighter.cooldowns[h.hand] = def.cooldown / reloadMult;
-    fighter.consumeEnergy(def.trionCost);
+    fighter.consumeEnergy(totalCost);
+    if (isLead) fighter.triggerOptionFlash(leadHand, 0.55);
     fighter.notifyRangedFire();
     fighter.model.triggerRecoil(h.hand);
 
@@ -695,9 +798,27 @@ export class TriggerSystem {
     }
     let endPoint = muzzle.clone().addScaledVector(dir, maxDist);
 
+    const beamColor = isLead ? 0x6d28d9 : def.color;
     if (hitEnemy) {
       endPoint = muzzle.clone().addScaledVector(dir, hitEnemyDist);
-      if (this.pvpCallbacks) {
+      if (isLead) {
+        const stacks = lbDef.sniperStacks || 2;
+        if (this.pvpCallbacks) {
+          this.pvpCallbacks.onAction({
+            actorId: fighter.id,
+            kind: 'lead_hit',
+            targetId: hitEnemy.id,
+            stacks,
+            hitPos: [endPoint.x, endPoint.y, endPoint.z],
+          });
+          if (this.effects.spawnLeadImpact) this.effects.spawnLeadImpact(endPoint);
+        } else {
+          const res = hitEnemy.applyLeadHit(stacks, fighter, this.effects, this.events);
+          if (fighter.isPlayer && this.events) {
+            this.events.emit('playerHit', { target: hitEnemy, damage: res.applied, blocked: false, position: endPoint });
+          }
+        }
+      } else if (this.pvpCallbacks) {
         this.pvpCallbacks.onHit({
           target: hitEnemy,
           attacker: fighter,
@@ -728,8 +849,8 @@ export class TriggerSystem {
       }
     }
 
-    this.effects.spawnMuzzleFlash(muzzle, def.color, 1.5);
-    this.effects.spawnSniperBeam(muzzle, endPoint, def.color);
+    this.effects.spawnMuzzleFlash(muzzle, beamColor, 1.5);
+    this.effects.spawnSniperBeam(muzzle, endPoint, beamColor);
     if (this.pvpCallbacks) {
       this.pvpCallbacks.onAction({
         actorId: fighter.id,
@@ -737,7 +858,7 @@ export class TriggerSystem {
         hand: h.hand,
         muzzle: [muzzle.x, muzzle.y, muzzle.z],
         endPoint: [endPoint.x, endPoint.y, endPoint.z],
-        color: def.color,
+        color: beamColor,
       });
     }
     if (this.events) {
@@ -786,7 +907,7 @@ export class TriggerSystem {
       fighter.consumeEnergy(def.trionCost);
 
       const fwd = fighter.getForwardVector();
-      const escudoMode = fighter.getEscudoMode();
+      const escudoMode = fighter.getEscudoMode(h.hand);
       const spawnPos = fighter.position.clone().addScaledVector(fwd, escudoMode.forwardDist || 2.7);
       this._spawnEscudoWall(fighter.id, fighter.team, spawnPos, fighter.yaw, def, escudoMode.id);
       if (this.pvpCallbacks) {
@@ -850,51 +971,20 @@ export class TriggerSystem {
       return;
     }
 
-    if (def.id === 'grasshopper') {
-      if (fighter.cooldowns[h.hand] > 0) return;
-      if (fighter.grasshopperCharges <= 0) {
-        if (fighter.isPlayer && this.events) {
-          this.events.emit('banner', { text: 'グラスホッパー：チャージ回復中！' });
-        }
-        return;
-      }
-      if (!fighter.hasEnergy(def.trionCost)) {
-        if (fighter.isPlayer && this.events) {
-          this.events.emit('banner', { text: `エネルギー不足！（グラスホッパー必要 ${def.trionCost} ENG）` });
-        }
-        return;
-      }
-      fighter.grasshopperCharges = Math.max(0, fighter.grasshopperCharges - 1);
-      fighter.cooldowns[h.hand] = def.cooldown / fighter.derived.reloadMult;
-      fighter.consumeEnergy(def.trionCost);
-
-      // 移動入力方向（なければ正面方向）＋大きく上方へ立体跳躍！
-      const fwd = fighter.getForwardVector();
-      const right = new THREE.Vector3(Math.cos(fighter.yaw), 0, -Math.sin(fighter.yaw));
-      const wish = new THREE.Vector3()
-        .addScaledVector(fwd, input.forward || 0)
-        .addScaledVector(right, input.right || 0);
-      if (wish.lengthSq() > 0.01) wish.normalize();
-      else wish.copy(fwd);
-
-      const padPos = fighter.position.clone().add(new THREE.Vector3(0, 0.15, 0));
-      this.effects.spawnGrasshopperPad(padPos);
-      fighter.velocity.x = wish.x * def.boostForward;
-      fighter.velocity.z = wish.z * def.boostForward;
-      fighter.velocity.y = def.boostUp;
-      fighter.grounded = false;
-
-      if (this.pvpCallbacks) {
-        this.pvpCallbacks.onAction({
-          actorId: fighter.id,
-          kind: 'grasshopper',
-          pos: [padPos.x, padPos.y, padPos.z],
+    if (def.id === 'lead_bullet') {
+      if (fighter.isPlayer && this.events) {
+        const linked = Boolean(fighter.getLeadBulletLinkedHand && fighter.getLeadBulletLinkedHand());
+        this.events.emit('banner', {
+          text: linked
+            ? '🔗 レッドバレット連動中！射撃・狙撃でシールド貫通の鉛弾を発射！'
+            : 'レッドバレット：もう片方の手で射撃／狙撃トリガーを選ぶとLINKED発動！',
         });
       }
+      return;
+    }
 
-      if (fighter.isPlayer && this.events) {
-        this.events.emit('sfx', { type: 'grasshopper' });
-      }
+    if (def.id === 'grasshopper') {
+      this._executeGrasshopper(fighter, h.hand, def, input, null);
       return;
     }
 
@@ -906,39 +996,7 @@ export class TriggerSystem {
         }
         return;
       }
-
-      // 片手単独で発動OK！高速ジェット突進＆体当たり攻撃（レイガスト併用時は盾を構えながら突進可能）
-      fighter.cooldowns[h.hand] = def.cooldown / fighter.derived.reloadMult;
-      fighter.consumeEnergy(def.trionCost);
-
-      const fwd = fighter.getForwardVector();
-      const right = new THREE.Vector3(Math.cos(fighter.yaw), 0, -Math.sin(fighter.yaw));
-      const wish = new THREE.Vector3()
-        .addScaledVector(fwd, input.forward || 0)
-        .addScaledVector(right, input.right || 0);
-      if (wish.lengthSq() > 0.01) wish.normalize();
-      else wish.copy(fwd);
-
-      const speed = Math.max(def.boostSpeed || 28, fighter.derived.stepSpeed * 1.25);
-      fighter.activateThruster(wish, speed, def.boostDuration || 0.30, this.effects, def.recoveryLock || 0.20);
-
-      if (this.pvpCallbacks) {
-        const cp = fighter.getCenterPosition();
-        this.pvpCallbacks.onAction({
-          actorId: fighter.id,
-          kind: 'thruster',
-          pos: [cp.x, cp.y, cp.z],
-          dir: [wish.x, wish.y, wish.z],
-          duration: def.boostDuration || 0.30,
-        });
-      }
-
-      if (this.events) {
-        this.events.emit('sfx', { type: 'step' });
-        if (fighter.isPlayer) {
-          this.events.emit('banner', { text: 'スラスター：ジェット突進アタック！' });
-        }
-      }
+      this._executeThruster(fighter, h.hand, def, input, Boolean(fighter.getThrusterLinkedHand()));
       return;
     }
 
@@ -950,108 +1008,251 @@ export class TriggerSystem {
         }
         return;
       }
+      this._executeSenku(fighter, h.hand, def, allFighters, false);
+      return;
+    }
+  }
 
-      // 片手単独で発動OK！反対の手に弧月を同時起動中はCD-0.6秒＆刀身連動シナジー
-      const otherHand = h.hand === 'main' ? 'sub' : 'main';
-      const hasKogetsu = fighter.getActiveTriggerId(otherHand) === 'kogetsu';
-      const baseCd = hasKogetsu ? Math.max(2.0, def.cooldown - 0.6) : def.cooldown;
-      fighter.cooldowns[h.hand] = baseCd / fighter.derived.reloadMult;
-      if (hasKogetsu) {
-        fighter.cooldowns[otherHand] = Math.max(fighter.cooldowns[otherHand], 0.55);
+  /**
+   * グラスホッパー実行（高速水平ステップ / 上空立体跳躍の2モード対応）
+   */
+  _executeGrasshopper(fighter, hand, def, input, forceModeId = null) {
+    if (fighter.leadStacks > 0) {
+      if (fighter.isPlayer && this.events) {
+        this.events.emit('banner', { text: '鉛弾拘束中のためグラスホッパー使用不可！（Shift+22ENGで解除）' });
       }
-      fighter.consumeEnergy(def.trionCost);
-      fighter.model.triggerSwing(hasKogetsu ? otherHand : h.hand);
-      if (hasKogetsu) fighter.model.triggerSenkuExtend();
+      return false;
+    }
+    if (fighter.cooldowns[hand] > 0) return false;
+    if (fighter.grasshopperCharges <= 0) {
+      if (fighter.isPlayer && this.events) {
+        this.events.emit('banner', { text: 'グラスホッパー：チャージ回復中！' });
+      }
+      return false;
+    }
 
-      const origin = fighter.getCenterPosition();
-      const aimDir = fighter.getAimDirection();
-      const flatFwd = new THREE.Vector3(aimDir.x, 0, aimDir.z).normalize();
-      const damage = def.damage * fighter.derived.attackMult * fighter.damageScale;
+    const modeId = forceModeId || fighter.getGrasshopperMode(hand).id;
+    const isStep = modeId === 'step';
+    const cost = isStep ? (def.stepCost ?? 8) : (def.trionCost ?? 10);
+    if (!fighter.hasEnergy(cost)) {
+      if (fighter.isPlayer && this.events) {
+        this.events.emit('banner', { text: `エネルギー不足！（グラスホッパー必要 ${cost} ENG）` });
+      }
+      return false;
+    }
 
-      this.effects.spawnSenkuSlash(origin, fighter.yaw, fighter.pitch, def.range, def.arcDeg);
-      if (this.pvpCallbacks) {
+    fighter.grasshopperCharges = Math.max(0, fighter.grasshopperCharges - 1);
+    fighter.cooldowns[hand] = (isStep ? def.cooldown : def.cooldown + 0.1) / fighter.derived.reloadMult;
+    fighter.consumeEnergy(cost);
+
+    const fwd = fighter.getForwardVector();
+    const right = new THREE.Vector3(Math.cos(fighter.yaw), 0, -Math.sin(fighter.yaw));
+    const wish = new THREE.Vector3()
+      .addScaledVector(fwd, (input && input.forward) || 0)
+      .addScaledVector(right, (input && input.right) || 0);
+    if (wish.lengthSq() > 0.01) wish.normalize();
+    else wish.copy(fwd);
+
+    const padPos = fighter.position
+      .clone()
+      .add(new THREE.Vector3(0, isStep ? 0.55 : 0.15, 0))
+      .addScaledVector(wish, isStep ? -0.45 : 0);
+    this.effects.spawnGrasshopperPad(padPos);
+
+    if (isStep) {
+      const speed = Math.max(def.stepSpeed || 23, fighter.derived.stepSpeed * 1.05);
+      fighter.activateGrasshopperStep(wish, speed, def.stepDuration || 0.20, def.stepHopUp || 2.8, this.effects);
+    } else {
+      fighter.velocity.x = wish.x * def.boostForward;
+      fighter.velocity.z = wish.z * def.boostForward;
+      fighter.velocity.y = def.boostUp;
+      fighter.grounded = false;
+    }
+
+    if (this.pvpCallbacks) {
+      this.pvpCallbacks.onAction({
+        actorId: fighter.id,
+        kind: 'grasshopper',
+        pos: [padPos.x, padPos.y, padPos.z],
+      });
+      if (isStep) {
+        const cp = fighter.getCenterPosition();
         this.pvpCallbacks.onAction({
           actorId: fighter.id,
-          kind: 'senku',
-          hand: hasKogetsu ? otherHand : h.hand,
-          origin: [origin.x, origin.y, origin.z],
-          yaw: fighter.yaw,
-          pitch: fighter.pitch,
-          range: def.range,
-          arcDeg: def.arcDeg,
+          kind: 'step',
+          pos: [cp.x, cp.y, cp.z],
         });
       }
-      if (this.events) {
-        this.events.emit('sfx', { type: 'slash', isHeavy: true, isSenku: true });
-        if (fighter.isPlayer) {
-          this.events.emit('banner', { text: hasKogetsu ? '旋空弧月 — SYNERGY SLASH!' : '旋空 — SENKU SLASH!' });
-        }
+    }
+
+    if (fighter.isPlayer && this.events) {
+      this.events.emit('sfx', { type: isStep ? 'step' : 'grasshopper' });
+    }
+    return true;
+  }
+
+  /**
+   * スラスター実行（レイガスト片手連動 Shift / 強斬撃踏み込み / 直接押下 共通）
+   */
+  _executeThruster(fighter, optionHand, def, moveInput, isLinked = false, forwardOnly = false) {
+    fighter.cooldowns[optionHand] = def.cooldown / fighter.derived.reloadMult;
+    fighter.consumeEnergy(def.trionCost);
+    fighter.triggerOptionFlash(optionHand, 0.58);
+
+    const fwd = fighter.getForwardVector();
+    const right = new THREE.Vector3(Math.cos(fighter.yaw), 0, -Math.sin(fighter.yaw));
+    const wish = new THREE.Vector3();
+    if (forwardOnly) {
+      wish.copy(fwd);
+    } else {
+      wish
+        .addScaledVector(fwd, (moveInput && moveInput.forward) || 0)
+        .addScaledVector(right, (moveInput && moveInput.right) || 0);
+      if (wish.lengthSq() > 0.01) wish.normalize();
+      else wish.copy(fwd);
+    }
+
+    const speed = Math.max(def.boostSpeed || 28, fighter.derived.stepSpeed * 1.25);
+    const dur = forwardOnly ? (def.boostDuration || 0.30) * 0.78 : (def.boostDuration || 0.30);
+    fighter.activateThruster(wish, speed, dur, this.effects, def.recoveryLock || 0.20);
+
+    if (this.pvpCallbacks) {
+      const cp = fighter.getCenterPosition();
+      this.pvpCallbacks.onAction({
+        actorId: fighter.id,
+        kind: 'thruster',
+        pos: [cp.x, cp.y, cp.z],
+        dir: [wish.x, wish.y, wish.z],
+        duration: dur,
+      });
+    }
+
+    if (this.events) {
+      this.events.emit('sfx', { type: 'step' });
+      if (fighter.isPlayer) {
+        const label = forwardOnly
+          ? '🔗 レイガスト連動：スラスター踏み込み強斬撃！'
+          : isLinked
+            ? '🔗 レイガスト連動：スラスター高速突進！'
+            : 'スラスター：ジェット突進アタック！';
+        this.events.emit('banner', { text: label });
       }
+    }
+  }
 
-      // 軌道上の破壊可能壁を真っ二つに破壊
-      const wallHit = this.physics.raycast(origin, aimDir, def.range);
-      if (wallHit && wallHit.solid && wallHit.solid.destructibleHp) {
-        const wDmg = damage * 2.2;
-        this.physics.damageSolid(wallHit.solid, wDmg, this.scene, this.effects);
-        if (this.pvpCallbacks) {
-          const sIdx = this.physics.solids.indexOf(wallHit.solid);
-          if (sIdx >= 0) this.pvpCallbacks.onWallDamage(sIdx, wDmg);
-        }
+  /**
+   * 旋空実行（弧月長押し片手連動 / 直接押下 共通）
+   */
+  _executeSenku(fighter, optionHand, def, allFighters, triggeredByLink = false) {
+    const otherHand = optionHand === 'main' ? 'sub' : 'main';
+    const hasKogetsu = fighter.getActiveTriggerId(otherHand) === 'kogetsu';
+    const baseCd = hasKogetsu ? Math.max(2.0, def.cooldown - 0.6) : def.cooldown;
+    fighter.cooldowns[optionHand] = baseCd / fighter.derived.reloadMult;
+    if (hasKogetsu) {
+      fighter.cooldowns[otherHand] = Math.max(fighter.cooldowns[otherHand], 0.55);
+    }
+    fighter.consumeEnergy(def.trionCost);
+    fighter.triggerOptionFlash(optionHand, 0.58);
+    fighter.model.triggerSwing(hasKogetsu ? otherHand : optionHand);
+    if (hasKogetsu) fighter.model.triggerSenkuExtend();
+
+    const origin = fighter.getCenterPosition();
+    const aimDir = fighter.getAimDirection();
+    const flatFwd = new THREE.Vector3(aimDir.x, 0, aimDir.z).normalize();
+    const damage = def.damage * fighter.derived.attackMult * fighter.damageScale;
+
+    this.effects.spawnSenkuSlash(origin, fighter.yaw, fighter.pitch, def.range, def.arcDeg);
+    if (this.pvpCallbacks) {
+      this.pvpCallbacks.onAction({
+        actorId: fighter.id,
+        kind: 'senku',
+        hand: hasKogetsu ? otherHand : optionHand,
+        origin: [origin.x, origin.y, origin.z],
+        yaw: fighter.yaw,
+        pitch: fighter.pitch,
+        range: def.range,
+        arcDeg: def.arcDeg,
+      });
+    }
+    if (this.events) {
+      this.events.emit('sfx', { type: 'slash', isHeavy: true, isSenku: true });
+      if (fighter.isPlayer) {
+        this.events.emit('banner', {
+          text: triggeredByLink || hasKogetsu ? '🔗 旋空弧月 — LINKED SENKU SLASH!' : '旋空 — SENKU SLASH!',
+        });
       }
+    }
 
-      const minCos = Math.cos(((def.arcDeg * 0.5) * Math.PI) / 180);
-      for (const enemy of allFighters) {
-        if (!enemy.alive || enemy.team === fighter.team) continue;
-        const enemyPos = enemy.getCenterPosition();
-        const diff = new THREE.Vector3().subVectors(enemyPos, origin);
-        const dist = diff.length();
-        if (dist > def.range + 0.8 || Math.abs(diff.y) > 3.2) continue;
+    // 軌道上の破壊可能壁を真っ二つに破壊
+    const wallHit = this.physics.raycast(origin, aimDir, def.range);
+    if (wallHit && wallHit.solid && wallHit.solid.destructibleHp) {
+      const wDmg = damage * 2.2;
+      this.physics.damageSolid(wallHit.solid, wDmg, this.scene, this.effects);
+      if (this.pvpCallbacks) {
+        const sIdx = this.physics.solids.indexOf(wallHit.solid);
+        if (sIdx >= 0) this.pvpCallbacks.onWallDamage(sIdx, wDmg);
+      }
+    }
 
-        const flatDiff = new THREE.Vector3(diff.x, 0, diff.z);
-        if (flatDiff.lengthSq() > 0.001) {
-          flatDiff.normalize();
-          if (flatFwd.dot(flatDiff) < minCos) continue;
-        }
-        if (!this.physics.hasLineOfSight(origin, enemyPos)) continue;
+    const minCos = Math.cos(((def.arcDeg * 0.5) * Math.PI) / 180);
+    for (const enemy of allFighters) {
+      if (!enemy.alive || enemy.team === fighter.team) continue;
+      const enemyPos = enemy.getCenterPosition();
+      const diff = new THREE.Vector3().subVectors(enemyPos, origin);
+      const dist = diff.length();
+      if (dist > def.range + 0.8 || Math.abs(diff.y) > 3.2) continue;
 
-        if (this.pvpCallbacks) {
-          this.pvpCallbacks.onHit({
-            target: enemy,
-            attacker: fighter,
-            rawDamage: damage,
-            fromPos: origin,
-            extraPierce: 0.22,
-            shieldDamageBonus: 1.0,
-            hitPos: enemyPos,
-          });
-          this.effects.spawnHitSpark(enemyPos, def.color, 14);
-        } else {
-          const res = enemy.applyDamage(damage, fighter, origin, this.effects, this.events, 0.22);
-          this.effects.spawnHitSpark(enemyPos, res.blocked ? 0x4deeea : def.color, 14);
-          const kb = flatDiff.lengthSq() > 0.001 ? flatDiff : flatFwd;
-          enemy.velocity.x += kb.x * 11;
-          enemy.velocity.z += kb.z * 11;
+      const flatDiff = new THREE.Vector3(diff.x, 0, diff.z);
+      if (flatDiff.lengthSq() > 0.001) {
+        flatDiff.normalize();
+        if (flatFwd.dot(flatDiff) < minCos) continue;
+      }
+      if (!this.physics.hasLineOfSight(origin, enemyPos)) continue;
 
-          if (fighter.isPlayer && this.events) {
-            this.events.emit('playerHit', { target: enemy, damage: res.applied, blocked: res.blocked, position: enemyPos });
-          }
+      if (this.pvpCallbacks) {
+        this.pvpCallbacks.onHit({
+          target: enemy,
+          attacker: fighter,
+          rawDamage: damage,
+          fromPos: origin,
+          extraPierce: 0.22,
+          shieldDamageBonus: 1.0,
+          hitPos: enemyPos,
+        });
+        this.effects.spawnHitSpark(enemyPos, def.color, 14);
+      } else {
+        const res = enemy.applyDamage(damage, fighter, origin, this.effects, this.events, 0.22);
+        this.effects.spawnHitSpark(enemyPos, res.blocked ? 0x4deeea : def.color, 14);
+        const kb = flatDiff.lengthSq() > 0.001 ? flatDiff : flatFwd;
+        enemy.velocity.x += kb.x * 11;
+        enemy.velocity.z += kb.z * 11;
+
+        if (fighter.isPlayer && this.events) {
+          this.events.emit('playerHit', { target: enemy, damage: res.applied, blocked: res.blocked, position: enemyPos });
         }
       }
     }
   }
 
   _fireCubes(fighter, hand, def, count, aimTargetPoint, isSalvo, notifyLowEnergy = false, curveStrength = 1.0) {
-    // 射撃コストはトリガーエネルギーから消費（HPには影響させない）
-    const cost = def.curved
+    // 射撃コストはトリガーエネルギーから消費（レッドバレット連動時は追加消費＋弾速低下＋シールド貫通重り付着）
+    const leadHand = fighter.getLeadBulletLinkedHand ? fighter.getLeadBulletLinkedHand() : null;
+    const isLead = Boolean(leadHand && leadHand !== hand);
+    const lbDef = isLead ? getTriggerDef('lead_bullet') : null;
+    const baseCost = def.curved
       ? (def.rapidCost ?? def.trionCost)
       : (isSalvo ? (def.salvoCost ?? def.trionCost) : (def.rapidCost ?? def.trionCost));
+    const cost = baseCost + (isLead ? (lbDef.extraShooterCost || 5) : 0);
     if (!fighter.hasEnergy(cost)) {
       if (notifyLowEnergy && fighter.isPlayer && this.events) {
-        this.events.emit('banner', { text: `エネルギー不足！（必要 ${cost} ENG）` });
+        this.events.emit('banner', {
+          text: isLead ? `エネルギー不足！（鉛弾連動必要 ${cost} ENG）` : `エネルギー不足！（必要 ${cost} ENG）`,
+        });
       }
       return false;
     }
     fighter.consumeEnergy(cost);
+    if (isLead) fighter.triggerOptionFlash(leadHand, 0.45);
     fighter.notifyRangedFire();
 
     const sideSign = hand === 'main' ? 1 : -1;
@@ -1078,10 +1279,15 @@ export class TriggerSystem {
         fighter.damageScale *
         (def.explosive && isSalvo ? 0.62 : isSalvo ? 0.92 : 1.08);
 
+    const projSpeed = def.projectileSpeed * (isLead ? (lbDef.speedMult || 0.78) : 1.0);
+    const homingTurn = fighter.derived.homingTurnRate * (isLead && def.homing ? (lbDef.homingTurnMult || 0.55) : 1.0);
+    const shotColor = isLead ? 0x3b2f4a : def.color;
+    const finalDmg = isLead ? (lbDef.chipDamage || 1) : dmgPerCube;
+
     if (fighter.isPlayer && this.events) {
       this.events.emit('sfx', { type: 'shoot', triggerId: def.id });
     }
-    this.effects.spawnMuzzleFlash(baseOrigin, def.color, def.explosive ? 1.35 : 0.95);
+    this.effects.spawnMuzzleFlash(baseOrigin, shotColor, def.explosive ? 1.35 : 0.95);
     fighter.model.triggerRecoil(hand);
 
     const netShots = this.pvpCallbacks ? [] : null;
@@ -1110,23 +1316,23 @@ export class TriggerSystem {
         });
       }
 
-      const viperMode = def.curved ? fighter.getShooterMode('viper') : null;
+      const viperMode = def.curved ? fighter.getShooterMode('viper', hand) : null;
       const curvePattern = viperMode ? viperMode.id : 'curve_right';
       const curveTarget = def.curved
         ? (aimTargetPoint ? aimTargetPoint.clone() : baseOrigin.clone().addScaledVector(baseDir, 28))
         : null;
 
-      const proj = new Projectile({
+      this._acquireProjectile({
         owner: fighter,
         triggerId: def.id,
         origin: spawnPos,
         direction: dir,
-        speed: def.projectileSpeed,
-        damage: dmgPerCube,
+        speed: projSpeed,
+        damage: finalDmg,
         lifetime: def.projectileLifetime,
         homing: def.homing,
         target: homingTarget,
-        turnRate: fighter.derived.homingTurnRate,
+        turnRate: homingTurn,
         curved: def.curved,
         curvePattern,
         curveStrength,
@@ -1135,17 +1341,16 @@ export class TriggerSystem {
         blastRadius: def.blastRadius,
         selfDamageMult: def.selfDamageMult || 0,
         shieldDamageMult: def.shieldDamageMult || 1.0,
-        wallDamageMult: def.wallDamageMult,
-        color: def.color,
+        wallDamageMult: isLead ? 0.25 : def.wallDamageMult,
+        isLeadBullet: isLead,
+        leadStacks: isLead ? (lbDef.shooterStacks || 1) : 0,
+        color: shotColor,
         pvpCallbacks: this.pvpCallbacks,
       });
-
-      this.projectiles.push(proj);
-      this.scene.add(proj.mesh);
     }
 
     if (this.pvpCallbacks && netShots.length > 0) {
-      const viperMode = def.curved ? fighter.getShooterMode('viper') : null;
+      const viperMode = def.curved ? fighter.getShooterMode('viper', hand) : null;
       const ct = def.curved
         ? (aimTargetPoint ? [aimTargetPoint.x, aimTargetPoint.y, aimTargetPoint.z] : null)
         : null;
@@ -1156,18 +1361,20 @@ export class TriggerSystem {
         triggerId: def.id,
         baseOrigin: [baseOrigin.x, baseOrigin.y, baseOrigin.z],
         shots: netShots,
-        speed: def.projectileSpeed,
+        speed: projSpeed,
         lifetime: def.projectileLifetime,
         homing: def.homing,
         targetId: homingTarget ? homingTarget.id : null,
-        turnRate: fighter.derived.homingTurnRate,
+        turnRate: homingTurn,
         curved: Boolean(def.curved),
         curvePattern: viperMode ? viperMode.id : 'curve_right',
         curveStrength: def.curved ? Math.round(curveStrength * 100) / 100 : 1,
         curveTargetPos: ct,
         explosive: def.explosive,
         blastRadius: def.blastRadius,
-        color: def.color,
+        isLeadBullet: isLead,
+        leadStacks: isLead ? (lbDef.shooterStacks || 1) : 0,
+        color: shotColor,
       });
     }
     return true;
@@ -1614,6 +1821,14 @@ export class TriggerSystem {
       return;
     }
 
+    if (action.kind === 'lead_hit' && action.targetId) {
+      const target = fighters.find((f) => f.id === action.targetId);
+      if (target && target.alive) {
+        target.applyLeadHit(action.stacks || 1, actor, this.effects, this.events);
+      }
+      return;
+    }
+
     if (action.kind === 'shoot' && Array.isArray(action.shots)) {
       actor.model.triggerRecoil(action.hand || 'main');
       if (action.baseOrigin) {
@@ -1627,7 +1842,7 @@ export class TriggerSystem {
       const curveTarget = Array.isArray(action.curveTargetPos) ? new THREE.Vector3(...action.curveTargetPos) : null;
       for (const s of action.shots) {
         if (!s.o || !s.d) continue;
-        const proj = new Projectile({
+        this._acquireProjectile({
           owner: actor,
           triggerId: action.triggerId || 'asteroid',
           origin: new THREE.Vector3(...s.o),
@@ -1644,11 +1859,11 @@ export class TriggerSystem {
           curveTargetPos: curveTarget,
           explosive: Boolean(action.explosive),
           blastRadius: action.blastRadius || 0,
+          isLeadBullet: Boolean(action.isLeadBullet),
+          leadStacks: action.leadStacks || 1,
           color: action.color || 0x38d9ff,
           isVisualOnly: true,
         });
-        this.projectiles.push(proj);
-        this.scene.add(proj.mesh);
       }
     }
   }
@@ -1658,7 +1873,7 @@ export class TriggerSystem {
       const p = this.projectiles[i];
       p.update(dt, this.physics, fighters, this.scene, this.effects, this.events);
       if (!p.alive) {
-        this.scene.remove(p.mesh);
+        this._releaseProjectile(p);
         this.projectiles.splice(i, 1);
       }
     }
