@@ -1,12 +1,14 @@
 import { EventBus } from './core/EventBus.js';
 import { InputManager } from './core/InputManager.js';
 import { GameEngine } from './core/GameEngine.js';
+import { PlayerStatsManager } from './core/PlayerStatsManager.js';
 import { NetworkManager } from './net/NetworkManager.js';
 import { SetupUI } from './ui/SetupUI.js';
 import { LobbyUI } from './ui/LobbyUI.js';
 import { BattleHUD } from './ui/BattleHUD.js';
 import { ResultUI } from './ui/ResultUI.js';
 import { TrainingUI } from './ui/TrainingUI.js';
+import { RecordUI } from './ui/RecordUI.js';
 import { TouchControlsUI } from './ui/TouchControlsUI.js';
 
 /**
@@ -19,6 +21,8 @@ function bootstrap() {
   const hud = new BattleHUD();
   const input = new InputManager(container);
   const net = new NetworkManager(events);
+  const career = new PlayerStatsManager();
+  const recordUI = new RecordUI(career);
 
   let lastMatchConfig = null;
   let lastMatchWasPvP = false;
@@ -74,7 +78,9 @@ function bootstrap() {
 
   const engine = new GameEngine(container, input, hud, events, (resultData) => {
     lastMatchWasPvP = Boolean(resultData?.isPvP);
-    resultUI.show(resultData);
+    const careerSummary = career.recordMatch(resultData);
+    recordUI.refreshHeaderBadge();
+    resultUI.show({ ...resultData, careerSummary });
   });
 
   let lobbyUI = null;
