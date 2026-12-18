@@ -55,6 +55,28 @@ export const AI_ARCHETYPES = {
 };
 
 /**
+ * 任意に組まれたカスタムCPU編成（MAIN4+SUB4）から最適なAI戦型ロールを自動推定する。
+ */
+export function inferAiRoleFromLoadout(loadout) {
+  const all = [...(loadout?.main || []), ...(loadout?.sub || [])].filter((id) => id && id !== 'none');
+  const hasSniper = all.some((id) => getTriggerDef(id).category === TRIGGER_CATEGORIES.SNIPER);
+  const hasMelee = all.some((id) => getTriggerDef(id).category === TRIGGER_CATEGORIES.MELEE);
+  const hasShooter = all.some((id) => getTriggerDef(id).category === TRIGGER_CATEGORIES.SHOOTER);
+  const hasRaygust = all.includes('raygust');
+  const hasThruster = all.includes('thruster');
+
+  if (hasRaygust && hasThruster && !hasSniper) return 'raygust';
+  if (hasSniper && !hasMelee && !hasRaygust) return 'sniper';
+  if ((hasMelee || hasRaygust) && !hasShooter && !hasSniper) return hasRaygust && !hasMelee ? 'raygust' : 'attacker';
+  if (hasShooter && !hasMelee && !hasRaygust && !hasSniper) return 'shooter';
+  return 'allrounder';
+}
+
+export function getAiStatsForRole(role) {
+  return AI_ARCHETYPES[role]?.stats || AI_ARCHETYPES.allrounder.stats;
+}
+
+/**
  * 装備しているトリガーに応じた戦術行動を行うAIコントローラ。
  * - アタッカー型：遮蔽やステップで距離を詰め、シールドで弾を受けつつ近接斬撃
  * - シューター型：中遠距離を保ちつつ横移動・アステロイド/ハウンド弾幕・集中シールド
@@ -245,14 +267,28 @@ export class AIController {
 
   _decideCombat(dt, dist, hasLOS, move, trigger) {
     const f = this.fighter;
-    const mainMelee = this._findSlot('main', (d) => d.category === TRIGGER_CATEGORIES.MELEE);
+    const mainMelee = this._findSlot('main', (d) => d.category === TRIGGER_CATEGORIES.MELEE || d.category === TRIGGER_CATEGORIES.HYBRID);
     const mainShooter = this._findSlot('main', (d) => d.category === TRIGGER_CATEGORIES.SHOOTER);
-    const subMelee = this._findSlot('sub', (d) => d.category === TRIGGER_CATEGORIES.MELEE);
+    const mainSniper = this._findSlot('main', (d) => d.category === TRIGGER_CATEGORIES.SNIPER);
+    const subMelee = this._findSlot('sub', (d) => d.category === TRIGGER_CATEGORIES.MELEE || d.category === TRIGGER_CATEGORIES.HYBRID);
     const subShooter = this._findSlot('sub', (d) => d.category === TRIGGER_CATEGORIES.SHOOTER);
+    const subSniper = this._findSlot('sub', (d) => d.category === TRIGGER_CATEGORIES.SNIPER);
     const subShield = this._findSlot('sub', (d) => d.category === TRIGGER_CATEGORIES.DEFENSE);
     const mainShield = this._findSlot('main', (d) => d.category === TRIGGER_CATEGORIES.DEFENSE);
     const subBagworm = this._findSlot('sub', (d) => d.id === 'bagworm');
+    const mainBagworm = this._findSlot('main', (d) => d.id === 'bagworm');
     const subLeadBullet = this._findSlot('sub', (d) => d.id === 'lead_bullet');
+    const mainLeadBullet = this._findSlot('main', (d) => d.id === 'lead_bullet');
+    const subSenku = this._findSlot('sub', (d) => d.id === 'senku');
+    const mainKogetsu = this._findSlot('main', (d) => d.id === 'kogetsu');
+    const subEscudo = this._findSlot('sub', (d) => d.id === 'escudo');
+    const mainEscudo = this._findSlot('main', (d) => d.id === 'escudo');
+    const subSpider = this._findSlot('sub', (d) => d.id === 'spider');
+    const mainSpider = this._findSlot('main', (d) => d.id === 'spider');
+    const subChameleon = this._findSlot('sub', (d) => d.id === 'chameleon');
+    const mainChameleon = this._findSlot('main', (d) => d.id === 'chameleon');
+    const subGrasshopper = this._findSlot('sub', (d) => d.id === 'grasshopper');
+    const mainGrasshopper = this._findSlot('main', (d) => d.id === 'grasshopper');
     const targetBound = Boolean(this.target && this.target.leadStacks >= 2);
     const targetShielding = Boolean(this.target && this.target.shieldActive);
 
@@ -267,19 +303,61 @@ export class AIController {
 
     const wantGuard = this.shieldHoldTimer > 0 && f.shieldBrokenTimer <= 0 && f.shieldHp > 12;
 
+    // 汎用オプショントリガー活用（エスクード・スパイダー・カメレオン・グラスホッパー）
+    if (hasLOS && dist > 10 && dist < 34 && f.energy > 34) {
+      if (wantGuard && subEscudo >= 0 && f.cooldowns.sub <= 0 && Math.random() < 0.04) {
+        if (f.activeSubSlot !== subEscudo) trigger.pendingSubSlot = subEscudo;
+        else trigger.subDown = true;
+      } else if (wantGuard && mainEscudo >= 0 && mainMelee < 0 && mainShooter < 0 && f.cooldowns.main <= 0 && Math.random() < 0.04) {
+        if (f.activeMainSlot !== mainEscudo) trigger.pendingMainSlot = mainEscudo;
+        else trigger.mainDown = true;
+      }
+    }
+    if (hasLOS && dist < 13 && f.energy > 28) {
+      if (subSpider >= 0 && f.cooldowns.sub <= 0 && Math.random() < 0.035) {
+        if (f.activeSubSlot !== subSpider) trigger.pendingSubSlot = subSpider;
+        else trigger.subDown = true;
+      } else if (mainSpider >= 0 && mainMelee < 0 && f.cooldowns.main <= 0 && Math.random() < 0.035) {
+        if (f.activeMainSlot !== mainSpider) trigger.pendingMainSlot = mainSpider;
+        else trigger.mainDown = true;
+      }
+    }
+    if (!f.chameleonActive && dist > 15 && dist < 34 && f.energy > 45 && Math.random() < 0.012) {
+      if (subChameleon >= 0) {
+        if (f.activeSubSlot !== subChameleon) trigger.pendingSubSlot = subChameleon;
+        else trigger.subDown = true;
+      } else if (mainChameleon >= 0 && mainMelee < 0 && mainShooter < 0) {
+        if (f.activeMainSlot !== mainChameleon) trigger.pendingMainSlot = mainChameleon;
+        else trigger.mainDown = true;
+      }
+    }
+    if (f.grasshopperCharges > 0 && f.energy > 22 && dist > 9 && dist < 26 && Math.random() < stepRate * 0.7) {
+      if (subGrasshopper >= 0) {
+        if (f.activeSubSlot !== subGrasshopper) trigger.pendingSubSlot = subGrasshopper;
+        move.step = true;
+      } else if (mainGrasshopper >= 0 && mainMelee < 0 && mainShooter < 0) {
+        if (f.activeMainSlot !== mainGrasshopper) trigger.pendingMainSlot = mainGrasshopper;
+        move.step = true;
+      }
+    }
+
     if (this.role === 'sniper') {
-      const mainSniper = this._findSlot('main', (d) => d.category === TRIGGER_CATEGORIES.SNIPER);
-      if (dist < 13 && mainShooter >= 0) {
-        // 接近されたらアステロイド＋引き撃ちで迎撃
+      const sniperHand = mainSniper >= 0 ? 'main' : subSniper >= 0 ? 'sub' : 'main';
+      const sniperSlot = sniperHand === 'main' ? mainSniper : subSniper;
+      const closeHand = mainShooter >= 0 ? 'main' : subShooter >= 0 ? 'sub' : mainMelee >= 0 ? 'main' : null;
+      const closeSlot = closeHand === 'main' ? (mainShooter >= 0 ? mainShooter : mainMelee) : subShooter;
+      if (dist < 13 && closeHand && closeSlot >= 0) {
+        // 接近されたら射撃または近接＋引き撃ちで迎撃
         move.forward = -1.0;
         move.right = this.strafeSign * 0.9;
         if (Math.random() < stepRate * 1.4) move.step = true;
-        if (f.activeMainSlot !== mainShooter) trigger.pendingMainSlot = mainShooter;
-        if (wantGuard && subShield >= 0) {
+        if (closeHand === 'main' && f.activeMainSlot !== closeSlot) trigger.pendingMainSlot = closeSlot;
+        if (closeHand === 'sub' && f.activeSubSlot !== closeSlot) trigger.pendingSubSlot = closeSlot;
+        if (wantGuard && subShield >= 0 && closeHand !== 'sub') {
           if (f.activeSubSlot !== subShield) trigger.pendingSubSlot = subShield;
           trigger.subDown = true;
         }
-        if (hasLOS) this._pulseAttack('main', dt, trigger, 0.24);
+        if (hasLOS) this._pulseAttack(closeHand, dt, trigger, 0.24);
       } else {
         // 26〜52mの狙撃レンジを維持し、スコープ覗き込み狙撃
         if (dist < 24) {
@@ -292,21 +370,29 @@ export class AIController {
           move.forward = 0;
           move.right = this.strafeSign * 0.45;
         }
-        if (mainSniper >= 0 && f.activeMainSlot !== mainSniper) {
-          trigger.pendingMainSlot = mainSniper;
+        if (sniperSlot >= 0) {
+          if (sniperHand === 'main' && f.activeMainSlot !== sniperSlot) trigger.pendingMainSlot = sniperSlot;
+          if (sniperHand === 'sub' && f.activeSubSlot !== sniperSlot) trigger.pendingSubSlot = sniperSlot;
         }
-        if (!hasLOS && subBagworm >= 0 && f.activeSubSlot !== subBagworm) {
-          trigger.pendingSubSlot = subBagworm;
-        } else if (wantGuard && subShield >= 0) {
-          if (f.activeSubSlot !== subShield) trigger.pendingSubSlot = subShield;
-          trigger.subDown = true;
+        if (sniperHand === 'main') {
+          if (!hasLOS && subBagworm >= 0 && f.activeSubSlot !== subBagworm) {
+            trigger.pendingSubSlot = subBagworm;
+          } else if (wantGuard && subShield >= 0) {
+            if (f.activeSubSlot !== subShield) trigger.pendingSubSlot = subShield;
+            trigger.subDown = true;
+          } else if (subLeadBullet >= 0 && hasLOS && f.energy > 45 && !targetBound && targetShielding) {
+            if (f.activeSubSlot !== subLeadBullet) trigger.pendingSubSlot = subLeadBullet;
+          }
+        } else if (mainBagworm >= 0 && !hasLOS && f.activeMainSlot !== mainBagworm) {
+          trigger.pendingMainSlot = mainBagworm;
         }
         // スコープを覗いて精密狙撃（腰撃ち拡散を回避）
         if (hasLOS && !f.isScoped() && f.getActiveSniperId()) {
-          trigger.mainModeTogglePressed = true;
+          if (sniperHand === 'main') trigger.mainModeTogglePressed = true;
+          else trigger.subModeTogglePressed = true;
         }
         if (hasLOS && dist < 85 && f.isScoped()) {
-          this._pulseAttack('main', dt, trigger, 0.14);
+          this._pulseAttack(sniperHand, dt, trigger, 0.14);
         }
       }
       return;
@@ -314,28 +400,49 @@ export class AIController {
 
     if (this.role === 'raygust') {
       const mainRay = this._findSlot('main', (d) => d.id === 'raygust');
-      const subThruster = this._findSlot('sub', (d) => d.id === 'thruster');
-      if (mainRay >= 0 && f.activeMainSlot !== mainRay) trigger.pendingMainSlot = mainRay;
-      if (subThruster >= 0 && f.activeSubSlot !== subThruster) trigger.pendingSubSlot = subThruster;
+      const subRay = this._findSlot('sub', (d) => d.id === 'raygust');
+      const rayHand = mainRay >= 0 ? 'main' : subRay >= 0 ? 'sub' : 'main';
+      const raySlot = rayHand === 'main' ? mainRay : subRay;
+      const otherHand = rayHand === 'main' ? 'sub' : 'main';
+      const thrusterSlot = this._findSlot(otherHand, (d) => d.id === 'thruster');
+      if (raySlot >= 0) {
+        if (rayHand === 'main' && f.activeMainSlot !== raySlot) trigger.pendingMainSlot = raySlot;
+        if (rayHand === 'sub' && f.activeSubSlot !== raySlot) trigger.pendingSubSlot = raySlot;
+      }
+      if (thrusterSlot >= 0) {
+        if (otherHand === 'sub' && f.activeSubSlot !== thrusterSlot) trigger.pendingSubSlot = thrusterSlot;
+        if (otherHand === 'main' && f.activeMainSlot !== thrusterSlot) trigger.pendingMainSlot = thrusterSlot;
+      }
 
       if (dist > 4.2) {
         move.forward = 1.0;
         move.right = this.strafeSign * 0.35;
         // 遠〜中距離はシールドモードで構えながらスラスター突進！
-        if (f.getRaygustMode('main').id !== 'shield') trigger.mainModeTogglePressed = true;
-        if (hasLOS) trigger.mainDown = true;
+        if (f.getRaygustMode(rayHand).id !== 'shield') {
+          if (rayHand === 'main') trigger.mainModeTogglePressed = true;
+          else trigger.subModeTogglePressed = true;
+        }
+        if (hasLOS) {
+          if (rayHand === 'main') trigger.mainDown = true;
+          else trigger.subDown = true;
+        }
         if (dist < 24 && Math.random() < stepRate * 1.5) move.step = true;
       } else {
         move.forward = 0.3;
         move.right = this.strafeSign * 0.75;
         // 至近距離はブレードモードへ変形して斬撃！
-        if (f.getRaygustMode('main').id !== 'blade') trigger.mainModeTogglePressed = true;
-        if (hasLOS) this._pulseAttack('main', dt, trigger, 0.18);
+        if (f.getRaygustMode(rayHand).id !== 'blade') {
+          if (rayHand === 'main') trigger.mainModeTogglePressed = true;
+          else trigger.subModeTogglePressed = true;
+        }
+        if (hasLOS) this._pulseAttack(rayHand, dt, trigger, 0.18);
       }
       return;
     }
 
     if (this.role === 'attacker') {
+      const atkHand = mainMelee >= 0 ? 'main' : subMelee >= 0 ? 'sub' : 'main';
+      const atkSlot = atkHand === 'main' ? mainMelee : subMelee;
       // アタッカー型：積極的に距離を詰める
       if (dist > 3.2) {
         move.forward = 1;
@@ -346,24 +453,45 @@ export class AIController {
         move.right = this.strafeSign * 0.85;
       }
 
-      if (mainMelee >= 0 && f.activeMainSlot !== mainMelee) {
-        trigger.pendingMainSlot = mainMelee;
+      if (atkSlot >= 0) {
+        if (atkHand === 'main' && f.activeMainSlot !== atkSlot) trigger.pendingMainSlot = atkSlot;
+        if (atkHand === 'sub' && f.activeSubSlot !== atkSlot) trigger.pendingSubSlot = atkSlot;
       }
 
-      if (dist > 22 && !hasLOS && subBagworm >= 0) {
-        if (f.activeSubSlot !== subBagworm) trigger.pendingSubSlot = subBagworm;
-      } else if (wantGuard && dist > 4.2 && subShield >= 0) {
-        if (f.activeSubSlot !== subShield) trigger.pendingSubSlot = subShield;
-        trigger.subDown = true;
-      } else if (dist <= 5.5 && subMelee >= 0) {
-        // 至近距離フルアタック！
-        if (f.activeSubSlot !== subMelee) trigger.pendingSubSlot = subMelee;
+      // 弧月＋旋空の中距離一閃狙い
+      const canSenku = mainKogetsu >= 0 && subSenku >= 0 && dist > 5.0 && dist < 13.8 && hasLOS && f.energy >= 26 && f.cooldowns.sub <= 0;
+      if (canSenku) {
+        if (f.activeMainSlot !== mainKogetsu) trigger.pendingMainSlot = mainKogetsu;
+        if (f.activeSubSlot !== subSenku) trigger.pendingSubSlot = subSenku;
+        this._pulseAttack('main', dt, trigger, 0.50);
+        return;
+      }
+
+      if (atkHand === 'main') {
+        if (dist > 22 && !hasLOS && subBagworm >= 0) {
+          if (f.activeSubSlot !== subBagworm) trigger.pendingSubSlot = subBagworm;
+        } else if (wantGuard && dist > 4.2 && subShield >= 0) {
+          if (f.activeSubSlot !== subShield) trigger.pendingSubSlot = subShield;
+          trigger.subDown = true;
+        } else if (dist <= 9.2 && subMelee >= 0) {
+          // 至近距離フルアタック＆マンティス！
+          if (f.activeSubSlot !== subMelee) trigger.pendingSubSlot = subMelee;
+        }
+      } else if (wantGuard && dist > 4.2 && mainShield >= 0) {
+        if (f.activeMainSlot !== mainShield) trigger.pendingMainSlot = mainShield;
+        trigger.mainDown = true;
+      }
+
+      // 両手スコーピオン マンティス中距離攻撃
+      if (f.hasDualScorpionActive() && dist > 4.2 && dist <= 9.2 && hasLOS && f.energy >= 18) {
+        this._pulseAttack('main', dt, trigger, 0.48);
+        return;
       }
 
       // 近接攻撃タイミング
       if (dist <= 4.3 && hasLOS) {
-        this._pulseAttack('main', dt, trigger, 0.14);
-        if (this.difficulty.useFullAttack && f.getActiveTriggerDef('sub').category === TRIGGER_CATEGORIES.MELEE) {
+        this._pulseAttack(atkHand, dt, trigger, 0.14);
+        if (atkHand === 'main' && this.difficulty.useFullAttack && f.getActiveTriggerDef('sub').category === TRIGGER_CATEGORIES.MELEE) {
           this._pulseAttack('sub', dt, trigger, 0.12);
         }
       }
@@ -371,6 +499,8 @@ export class AIController {
     }
 
     if (this.role === 'shooter') {
+      const primaryHand = mainShooter >= 0 ? 'main' : subShooter >= 0 ? 'sub' : 'main';
+      const primarySlot = primaryHand === 'main' ? mainShooter : subShooter;
       // シューター型：16〜28mの適正レンジを維持
       if (dist < 13) {
         move.forward = -0.9;
@@ -385,63 +515,109 @@ export class AIController {
         if (Math.random() < 0.015) move.step = true;
       }
 
-      if (mainShooter >= 0 && f.activeMainSlot !== mainShooter) {
-        trigger.pendingMainSlot = mainShooter;
+      if (primarySlot >= 0) {
+        if (primaryHand === 'main' && f.activeMainSlot !== primarySlot) trigger.pendingMainSlot = primarySlot;
+        if (primaryHand === 'sub' && f.activeSubSlot !== primarySlot) trigger.pendingSubSlot = primarySlot;
       }
 
-      if (wantGuard && subShield >= 0) {
-        if (f.activeSubSlot !== subShield) trigger.pendingSubSlot = subShield;
-        trigger.subDown = true;
-        // 集中シールドを織り交ぜる
-        if (f.getShieldMode('sub').id !== 'focused' && Math.random() < 0.08) {
-          trigger.subModeTogglePressed = true;
+      if (primaryHand === 'main') {
+        if (wantGuard && subShield >= 0) {
+          if (f.activeSubSlot !== subShield) trigger.pendingSubSlot = subShield;
+          trigger.subDown = true;
+          if (f.getShieldMode('sub').id !== 'focused' && Math.random() < 0.08) {
+            trigger.subModeTogglePressed = true;
+          }
+        } else if (subLeadBullet >= 0 && hasLOS && f.energy > 34 && !targetBound && targetShielding) {
+          if (f.activeSubSlot !== subLeadBullet) trigger.pendingSubSlot = subLeadBullet;
+        } else if (subShooter >= 0 && hasLOS) {
+          if (f.activeSubSlot !== subShooter) trigger.pendingSubSlot = subShooter;
         }
-      } else if (subShooter >= 0 && hasLOS) {
-        if (f.activeSubSlot !== subShooter) trigger.pendingSubSlot = subShooter;
+      } else if (wantGuard && mainShield >= 0) {
+        if (f.activeMainSlot !== mainShield) trigger.pendingMainSlot = mainShield;
+        trigger.mainDown = true;
+      } else if (mainLeadBullet >= 0 && hasLOS && f.energy > 34 && !targetBound && targetShielding) {
+        if (f.activeMainSlot !== mainLeadBullet) trigger.pendingMainSlot = mainLeadBullet;
       }
 
       if (hasLOS && dist < 48) {
-        this._pulseAttack('main', dt, trigger, 0.32);
-        if (this.difficulty.useFullAttack && !wantGuard && f.getActiveTriggerDef('sub').category === TRIGGER_CATEGORIES.SHOOTER) {
+        this._pulseAttack(primaryHand, dt, trigger, 0.32);
+        if (primaryHand === 'main' && this.difficulty.useFullAttack && !wantGuard && f.getActiveTriggerDef('sub').category === TRIGGER_CATEGORIES.SHOOTER) {
           this._pulseAttack('sub', dt, trigger, 0.36);
         }
       }
       return;
     }
 
-    // オールラウンダー型：距離で近接と射撃を切替
-    if (dist <= 8.5 && mainMelee >= 0) {
-      if (f.activeMainSlot !== mainMelee) trigger.pendingMainSlot = mainMelee;
+    // オールラウンダー型：距離に応じてスナイパー／近接／射撃を自在に切替（片手編成にも対応）
+    if (dist > 28 && (mainSniper >= 0 || subSniper >= 0) && hasLOS) {
+      const snHand = mainSniper >= 0 ? 'main' : 'sub';
+      const snSlot = snHand === 'main' ? mainSniper : subSniper;
+      if (snHand === 'main' && f.activeMainSlot !== snSlot) trigger.pendingMainSlot = snSlot;
+      if (snHand === 'sub' && f.activeSubSlot !== snSlot) trigger.pendingSubSlot = snSlot;
+      move.forward = 0;
+      move.right = this.strafeSign * 0.4;
+      if (!f.isScoped() && f.getActiveSniperId()) {
+        if (snHand === 'main') trigger.mainModeTogglePressed = true;
+        else trigger.subModeTogglePressed = true;
+      }
+      if (f.isScoped()) this._pulseAttack(snHand, dt, trigger, 0.14);
+      return;
+    }
+
+    // 弧月＋旋空がある場合は中距離で旋空弧月も狙う
+    if (mainKogetsu >= 0 && subSenku >= 0 && dist > 5.5 && dist < 13.8 && hasLOS && f.energy >= 28 && f.cooldowns.sub <= 0) {
+      if (f.activeMainSlot !== mainKogetsu) trigger.pendingMainSlot = mainKogetsu;
+      if (f.activeSubSlot !== subSenku) trigger.pendingSubSlot = subSenku;
+      move.forward = 0.5;
+      move.right = this.strafeSign * 0.5;
+      this._pulseAttack('main', dt, trigger, 0.50);
+      return;
+    }
+
+    if (dist <= 8.5 && (mainMelee >= 0 || subMelee >= 0)) {
+      const mHand = mainMelee >= 0 ? 'main' : 'sub';
+      const mSlot = mHand === 'main' ? mainMelee : subMelee;
+      if (mHand === 'main' && f.activeMainSlot !== mSlot) trigger.pendingMainSlot = mSlot;
+      if (mHand === 'sub' && f.activeSubSlot !== mSlot) trigger.pendingSubSlot = mSlot;
       move.forward = dist > 3.1 ? 1 : 0.2;
       move.right = this.strafeSign * 0.7;
-      if (wantGuard && subShield >= 0) {
+      if (wantGuard && mHand === 'main' && subShield >= 0) {
         if (f.activeSubSlot !== subShield) trigger.pendingSubSlot = subShield;
         trigger.subDown = true;
       }
       if (dist <= 4.3 && hasLOS) {
-        this._pulseAttack('main', dt, trigger, 0.16);
+        this._pulseAttack(mHand, dt, trigger, 0.16);
       }
     } else {
-      if (mainShooter >= 0 && f.activeMainSlot !== mainShooter) {
-        trigger.pendingMainSlot = mainShooter;
+      const rHand = mainShooter >= 0 ? 'main' : subShooter >= 0 ? 'sub' : mainSniper >= 0 ? 'main' : subSniper >= 0 ? 'sub' : null;
+      const rSlot = rHand === 'main'
+        ? (mainShooter >= 0 ? mainShooter : mainSniper)
+        : (subShooter >= 0 ? subShooter : subSniper);
+      if (rHand === 'main' && rSlot >= 0 && f.activeMainSlot !== rSlot) {
+        trigger.pendingMainSlot = rSlot;
+      } else if (rHand === 'sub' && rSlot >= 0 && f.activeSubSlot !== rSlot) {
+        trigger.pendingSubSlot = rSlot;
       }
       move.forward = dist > 20 || !hasLOS ? 0.85 : 0.15;
       move.right = this.strafeSign * 0.75;
       if (wantGuard && (subShield >= 0 || mainShield >= 0)) {
-        if (subShield >= 0) {
+        if (subShield >= 0 && rHand !== 'sub') {
           if (f.activeSubSlot !== subShield) trigger.pendingSubSlot = subShield;
           trigger.subDown = true;
+        } else if (mainShield >= 0 && rHand !== 'main') {
+          if (f.activeMainSlot !== mainShield) trigger.pendingMainSlot = mainShield;
+          trigger.mainDown = true;
         }
-      } else if (subLeadBullet >= 0 && hasLOS && f.energy > 30 && (!targetBound && (targetShielding || (this.target && this.target.leadStacks === 0 && dist < 30)))) {
+      } else if (rHand === 'main' && subLeadBullet >= 0 && hasLOS && f.energy > 30 && (!targetBound && (targetShielding || (this.target && this.target.leadStacks === 0 && dist < 30)))) {
         // 敵がシールド展開中または未拘束なら、レッドバレット連動で足止めを狙う
         if (f.activeSubSlot !== subLeadBullet) trigger.pendingSubSlot = subLeadBullet;
-      } else if (subShooter >= 0 && hasLOS) {
+      } else if (rHand === 'main' && subShooter >= 0 && hasLOS) {
         // 敵を鉛弾で足止めできたら通常火力（ハウンド等）や近接へ切り替えてトドメ！
         if (f.activeSubSlot !== subShooter) trigger.pendingSubSlot = subShooter;
       }
-      if (hasLOS && dist < 45) {
-        this._pulseAttack('main', dt, trigger, 0.26);
-        if (this.difficulty.useFullAttack && !wantGuard && f.getActiveTriggerDef('sub').category === TRIGGER_CATEGORIES.SHOOTER) {
+      if (hasLOS && dist < 45 && rHand) {
+        this._pulseAttack(rHand, dt, trigger, 0.26);
+        if (rHand === 'main' && this.difficulty.useFullAttack && !wantGuard && f.getActiveTriggerDef('sub').category === TRIGGER_CATEGORIES.SHOOTER) {
           this._pulseAttack('sub', dt, trigger, 0.34);
         }
       }
