@@ -149,6 +149,26 @@
               <label class="option-label">CPU装備プリセット（戦型）</label>
               <div id="cpu-preset-selector" class="card-selector card-selector-3"></div>
             </div>
+
+            <div id="cpu-custom-loadout-box" class="cpu-custom-box">
+              <div class="cpu-custom-head">
+                <span id="cpu-custom-title" class="cpu-custom-title">CPUトリガー編成（全19種・枠クリックで自由選択）</span>
+                <div class="cpu-custom-actions">
+                  <button type="button" id="btn-cpu-copy-player" class="btn-chip" title="あなたの現在の編成をCPUへコピー">自分コピー</button>
+                  <button type="button" id="btn-cpu-random-loadout" class="btn-chip" title="全19種からランダム生成">ランダム</button>
+                </div>
+              </div>
+              <div class="cpu-custom-cols">
+                <div class="cpu-custom-col">
+                  <div class="cpu-col-label">MAIN (右手)</div>
+                  <div id="cpu-main-slots" class="cpu-slot-list"></div>
+                </div>
+                <div class="cpu-custom-col">
+                  <div class="cpu-col-label">SUB (左手)</div>
+                  <div id="cpu-sub-slots" class="cpu-slot-list"></div>
+                </div>
+              </div>
+            </div>
           </div>
 
           <!-- Online PvP Mode Panel -->
@@ -233,6 +253,45 @@
     <div class="hud-perf-strip">
       <div id="hud-perf-badge" class="hud-perf-badge perf-good">60 FPS · LOCAL</div>
       <button type="button" id="btn-lite-mode" class="btn-lite-mode" title="影・エフェクトを軽量化してFPSを向上">⚡ 軽量: OFF</button>
+    </div>
+
+    <!-- Training Mode Overlay (Metrics + Collapsible Menu) -->
+    <div id="training-hud-root" class="training-hud-root hidden">
+      <div id="training-metrics-panel" class="training-card training-metrics-card">
+        <div class="training-card-head">
+          <span>TRAINING // METRICS</span>
+          <button type="button" id="btn-train-quick-reset" class="btn-chip" title="障害物・ダミー・計測を全リセット">↺ リセット</button>
+        </div>
+        <div class="training-metric-row">
+          <span>単発ダメージ (敵)</span>
+          <strong id="train-last-hit">-- DMG</strong>
+        </div>
+        <div class="training-metric-row">
+          <span>単発ダメージ (障害物)</span>
+          <strong id="train-last-wall">-- DMG</strong>
+        </div>
+        <div class="training-metric-row">
+          <span>直近5秒累計 / DPS</span>
+          <strong id="train-dps-5s" class="tm-accent">0 DMG / 0.0 DPS</strong>
+        </div>
+        <div class="training-metric-row">
+          <span>ターゲット距離</span>
+          <strong id="train-target-dist">-- m</strong>
+        </div>
+      </div>
+
+      <div id="training-menu-panel" class="training-card training-menu-card">
+        <button type="button" id="btn-train-menu-toggle" class="training-menu-toggle">⚙ TRAINING MENU [T] ▾</button>
+        <div id="training-menu-body" class="training-menu-body">
+          <button type="button" id="btn-train-inf-trion" class="train-action-btn active">トリオン無限 [ ON ]</button>
+          <div class="train-sub-label">ダミー行動切替</div>
+          <div id="train-dummy-mode-group" class="train-dummy-grid"></div>
+          <button type="button" id="btn-train-reset" class="train-action-btn">↺ 障害物＆ダミー全リセット</button>
+          <button type="button" id="btn-train-loadout" class="train-action-btn train-btn-cyan">⚙ トリガー編成変更 [M]</button>
+          <button type="button" id="btn-train-exit" class="train-action-btn train-btn-danger">← タイトルに戻る</button>
+          <div class="train-shortcut-hint">[M/Tab] 即時編成 / [T] カーソル切替 / [ESC] ポーズ</div>
+        </div>
+      </div>
     </div>
     <div id="damage-flash" class="damage-flash"></div>
     <div id="pinch-noise" class="pinch-noise hidden"></div>
@@ -443,7 +502,16 @@
             <span id="lobby-format-badge" class="badge badge-cyan">1V1</span>
           </div>
         </div>
-        <div class="lobby-selectors-row">
+        <div id="lobby-host-hint" class="lobby-host-hint">ホストはルーム内でルール・CPU設定を変更可能</div>
+      </header>
+
+      <!-- Room Rules & CPU Settings Panel (changeable inside room without recreating) -->
+      <div class="lobby-settings-panel">
+        <div class="lobby-settings-grid">
+          <div class="lobby-map-wrap">
+            <label for="lobby-format-select">対戦ルール</label>
+            <select id="lobby-format-select" class="slot-select"></select>
+          </div>
           <div class="lobby-map-wrap">
             <label for="lobby-map-select">ステージ</label>
             <select id="lobby-map-select" class="slot-select"></select>
@@ -452,8 +520,36 @@
             <label for="lobby-weather-select">天候・視界</label>
             <select id="lobby-weather-select" class="slot-select"></select>
           </div>
+          <div class="lobby-map-wrap">
+            <label for="lobby-cpu-diff-select">CPUレベル</label>
+            <select id="lobby-cpu-diff-select" class="slot-select"></select>
+          </div>
+          <div class="lobby-map-wrap">
+            <label for="lobby-cpu-preset-select">CPU装備（戦型）</label>
+            <select id="lobby-cpu-preset-select" class="slot-select"></select>
+          </div>
         </div>
-      </header>
+
+        <div id="lobby-cpu-custom-wrap" class="cpu-custom-box lobby-cpu-custom hidden">
+          <div class="cpu-custom-head">
+            <span class="cpu-custom-title">CPUカスタム編成（全19種・枠クリックで変更）</span>
+            <div class="cpu-custom-actions">
+              <button type="button" id="btn-lobby-cpu-copy-self" class="btn-chip">自分コピー</button>
+              <button type="button" id="btn-lobby-cpu-random" class="btn-chip">ランダム</button>
+            </div>
+          </div>
+          <div class="cpu-custom-cols">
+            <div class="cpu-custom-col">
+              <div class="cpu-col-label">MAIN</div>
+              <div id="lobby-cpu-main-slots" class="cpu-slot-list"></div>
+            </div>
+            <div class="cpu-custom-col">
+              <div class="cpu-col-label">SUB</div>
+              <div id="lobby-cpu-sub-slots" class="cpu-slot-list"></div>
+            </div>
+          </div>
+        </div>
+      </div>
 
       <div id="lobby-teams-grid" class="lobby-teams-grid"></div>
 
@@ -514,6 +610,35 @@
         <button type="button" id="btn-rematch" class="btn-primary">同じ設定で再戦</button>
         <button type="button" id="btn-return-setup" class="btn-secondary">ステータス・トリガー再編成</button>
       </div>
+    </div>
+  </section>
+
+  <!-- =========================================================
+       TRAINING IN-MATCH TRIGGER SWAP MODAL
+       ========================================================= -->
+  <section id="training-loadout-modal" class="screen-overlay hidden" aria-modal="true" role="dialog">
+    <div class="train-loadout-card">
+      <header class="picker-header">
+        <div>
+          <div class="brand-tag">TRAINING MODE // LIVE TRIGGER SWAP</div>
+          <h2>その場でトリガー編成を変更（全19種）</h2>
+        </div>
+        <button type="button" id="btn-train-loadout-close" class="btn-close-manual" aria-label="閉じる">✕ 閉じる</button>
+      </header>
+      <p class="train-loadout-desc">スロットをクリックすると全19種トリガーから即座に付け替えできます（試合を終了せず即反映）。</p>
+      <div class="cpu-custom-cols train-loadout-cols">
+        <div class="cpu-custom-col">
+          <div class="cpu-col-label">MAIN (右手：1〜4)</div>
+          <div id="train-modal-main-slots" class="cpu-slot-list"></div>
+        </div>
+        <div class="cpu-custom-col">
+          <div class="cpu-col-label">SUB (左手：Z〜V)</div>
+          <div id="train-modal-sub-slots" class="cpu-slot-list"></div>
+        </div>
+      </div>
+      <footer class="train-loadout-footer">
+        <button type="button" id="btn-train-loadout-done" class="btn-primary">完了してトレーニングへ戻る</button>
+      </footer>
     </div>
   </section>
 
@@ -605,15 +730,15 @@
           <div class="manual-trigger-grid">
             <div class="manual-card">
               <h3>弧月 <span class="tag-cyan">ATTACKER</span></h3>
-              <p>近接の基準となる高威力ブレード（<strong>威力42/強72</strong>・消費0ENG）。リーチと威力が安定しており、振り終わり硬直を管理しつつ戦う王道近接。</p>
+              <p>近接の基準となる高威力ブレード（<strong>威力39/強72</strong>・消費0ENG）。リーチと威力が安定しており、振り終わり硬直を管理しつつ戦う王道近接。</p>
             </div>
             <div class="manual-card">
               <h3>旋空 <span class="tag-cyan">KOGETSU+ / LINKED片手連動</span></h3>
-              <p><strong>原作準拠の片手連動！</strong>弧月と同時選択すると<strong>LINKED</strong>状態になり、<strong>弧月の長押しチャージだけ</strong>で14.5m広範囲一閃「旋空弧月」（<strong>威力80</strong>・消費24ENG・CD4.0秒）が自動発動（単独押下も可）。</p>
+              <p><strong>原作準拠の片手連動（弧月必須）！</strong>反対の手に弧月を同時選択すると<strong>LINKED</strong>状態になり、<strong>弧月の長押しチャージ</strong>（または旋空押下）で14.5m広範囲一閃「旋空弧月」（<strong>威力80</strong>・消費24ENG・CD4.0秒）が発動。</p>
             </div>
             <div class="manual-card">
               <h3>スコーピオン <span class="tag-emerald">ATTACKER / 連続攻撃専用</span></h3>
-              <p>強斬撃チャージなしの<strong>連続攻撃専用ブレード</strong>（<strong>威力22</strong>/CD0.29s・押しっぱなし連撃・<strong>機動力+10%</strong>）。<strong>両手（MAIN＋SUB）同時起動中の長押し</strong>で9.5m伸縮刃<strong>「マンティス」（威力62・盾貫通+22%・16ENG・CD1.85s）</strong>が発動！</p>
+              <p>強斬撃チャージなしの<strong>連続攻撃専用ブレード</strong>（<strong>威力20</strong>/CD0.29s・押しっぱなし連撃・<strong>機動力+10%</strong>）。両手同時連打は2.5ENG/振を消費し、<strong>両手（MAIN＋SUB）同時起動中の長押し</strong>で9.5m伸縮刃<strong>「マンティス」（威力62・盾貫通+22%・16ENG・CD1.85s）</strong>が発動！</p>
             </div>
             <div class="manual-card">
               <h3>レイガスト <span class="tag-cyan">ATTACK/DEF</span></h3>
@@ -649,15 +774,15 @@
           <div class="manual-trigger-grid">
             <div class="manual-card">
               <h3>アイビス <span class="tag-red">SNIPER / 重狙撃</span></h3>
-              <p>単発威力78・シールド貫通+32%・CD4.00秒・2.4倍スコープの最強火力砲。<strong>装備中は移動速度が大幅低下（-55%／スコープ時-75%）</strong>し、腰撃ち時は<strong>レティクル非表示＆エイムアシスト無＆大きく拡散</strong>するため、移動時は他トリガーへ切替えて運用しよう。</p>
+              <p>胴体威力78（HP比34%・3発撃破／頭部1.35倍105）・広範囲盾削り約69%・CD2.50秒・2.4倍スコープの重狙撃銃。<strong>装備中移動-55%（ADS時-75%）</strong>に加え、<strong>スコープ時はレンズ反射光＋薄いレーザー、発砲時は1.8秒残る白い弾道</strong>で位置が露見する。</p>
             </div>
             <div class="manual-card">
               <h3>ライトニング <span class="tag-cyan">NEW / 軽量狙撃</span></h3>
-              <p>CD1.55秒・省エネ10ENG・1.8倍スコープの軽量スナイパー。威力38と控えめだがスコープ展開からの援護射撃で扱いやすい（腰撃ち照準無・拡散）。</p>
+              <p>CD2.00秒・省エネ10ENG・1.8倍スコープの軽量スナイパー。胴体52（頭部70）・盾削り約38%で機動援護に優れる（ADS反射光＆1.8秒白弾道・腰撃ち照準無）。</p>
             </div>
             <div class="manual-card">
               <h3>イーグレット <span class="tag-amber">NEW / 長射程</span></h3>
-              <p><strong>最長射程150m・2.8倍スコープ</strong>を備える王道バランス型（威力58・貫通+22%・18ENG・CD2.60秒）。腰撃ち照準無・拡散のためスコープで確実に射抜こう。</p>
+              <p><strong>最長射程150m・2.8倍スコープ</strong>を備える王道バランス型（胴体66／頭部89・盾削り約56%・18ENG・CD2.25秒）。ADS反射光＆1.8秒白弾道で位置特定されるリスクに注意。</p>
             </div>
           </div>
 
@@ -677,7 +802,7 @@
             </div>
             <div class="manual-card">
               <h3>カメレオン <span class="tag-purple">NEW / 光学迷彩</span></h3>
-              <p>片手押下で<strong>敵からの目視がほぼ完全透明（約5%）</strong>になる（維持8.0ENG/s）。原作通り<strong>レーダーには映る</strong>ためバッグワームと使い分けが重要。別トリガーを押すと自動解除して即奇襲へ移行可能。</p>
+              <p>片手押下で<strong>敵からの目視がほぼ完全透明（約5%）</strong>になる（維持5.0ENG/s）。原作通り<strong>レーダーには映る</strong>ためバッグワームと使い分けが重要。別トリガーを押すと高速解除（硬直0.08秒）して即奇襲へ移行可能。</p>
             </div>
             <div class="manual-card">
               <h3>スパイダー <span class="tag-purple">NEW / ワイヤー陣</span></h3>
@@ -685,7 +810,7 @@
             </div>
             <div class="manual-card">
               <h3>レッドバレット <span class="tag-purple">NEW / 鉛弾・LINKED</span></h3>
-              <p>シューター・スナイパーと同時選択（<strong>LINKED</strong>）すると弾が黒い「鉛弾」へ変化（<strong>重消費 +16/+24ENG・弾速 -62%／狙撃も24m/s超低速実体弾化</strong>）。ダメージ極小の代わりに<strong>シールド＆レイガストを完全貫通</strong>して重りを付着させ、1〜2発で鈍足＋回避封じ、3発以上で移動不能にする！8.5秒経過・35被ダメ・<kbd>Shift</kbd>(22ENG消費)で解除。</p>
+              <p>シューター・スナイパーと同時選択（<strong>LINKED</strong>）すると弾が黒い「鉛弾」へ変化（<strong>重消費 +16/+24ENG・弾速 -62%／狙撃も24m/s超低速実体弾化</strong>）。ダメージ極小の代わりに<strong>シールド＆レイガストを完全貫通</strong>して重りを付着させ、1〜2発で鈍足、3発以上で移動不能にする！障害物にはダメージ0で黒い鉛の重りが貼り付き（外周壁では消滅）、8.5秒経過・35被ダメ・<kbd>Shift</kbd>(22ENG消費)で解除。</p>
             </div>
             <div class="manual-card">
               <h3>グラスホッパー <span class="tag-emerald">MOBILITY / 2モード</span></h3>
@@ -753,7 +878,7 @@
                 <li><strong>合言葉（ルームID）対戦：</strong>「ONLINE PvP」タブで「部屋を作る」→ 4桁IDを友達に共有して「合言葉で参加」→ 全員READYで出撃！</li>
                 <li><strong>クイックマッチ：</strong>同じ形式の待機中プレイヤーと自動マッチング。</li>
                 <li><strong>AI自動補充：</strong>2vs2・3vs3・B級ランク戦（3/4部隊）は人が足りなくても空き枠をAIが自動補充してすぐ遊べます。</li>
-                <li><strong>ルーム内編成変更：</strong>ロビー画面のまま「ワンクリック切替」や「⚙ ステータス・武器を詳しく編集」で何度でも装備変更できます！</li>
+                <li><strong>ルーム内ルール＆編成変更：</strong>部屋を作り直さず、ロビー画面のまま「対戦ルール・ステージ・天候・CPUレベル・CPU装備」や自分のステータス・武器を何度でも変更できます！</li>
               </ul>
             </div>
             <div class="manual-card">

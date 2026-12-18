@@ -36,34 +36,71 @@ const FORMAT_CONFIG = {
 
 const VALID_MAPS = new Set(['cyber_arena', 'urban_city', 'shopping_mall', 'riverbank']);
 const VALID_WEATHERS = new Set(['clear', 'fog', 'blackout']);
+const VALID_CPU_DIFFS = new Set(['easy', 'normal', 'hard']);
+const VALID_CPU_PRESETS = new Set(['random', 'allrounder', 'attacker', 'shooter', 'sniper', 'raygust', 'custom']);
+const CPU_PRESET_LABELS = {
+  random: 'ランダム',
+  allrounder: 'バランス型',
+  attacker: 'アタッカー特化',
+  shooter: 'シューター特化',
+  sniper: 'スナイパー型',
+  raygust: 'レイガスト突撃',
+  custom: 'カスタム編成',
+};
+const DEFAULT_CPU_LOADOUT = {
+  main: ['kogetsu', 'asteroid', 'meteora', 'shield'],
+  sub: ['senku', 'hound', 'grasshopper', 'bagworm'],
+};
 const ROOM_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 const AI_PRESETS = {
   attacker: {
     role: 'attacker',
+    tag: '近接',
     stats: { trion: 4, attack: 7, mobility: 6, technique: 3 },
     loadout: {
       main: ['kogetsu', 'scorpion', 'shield', 'none'],
-      sub: ['scorpion', 'shield', 'bagworm', 'none'],
+      sub: ['senku', 'scorpion', 'shield', 'bagworm'],
     },
   },
   shooter: {
     role: 'shooter',
+    tag: '射手',
     stats: { trion: 7, attack: 5, mobility: 3, technique: 5 },
     loadout: {
-      main: ['asteroid', 'hound', 'shield', 'none'],
+      main: ['asteroid', 'viper', 'shield', 'none'],
       sub: ['hound', 'shield', 'bagworm', 'asteroid'],
     },
   },
   allrounder: {
     role: 'allrounder',
+    tag: '万能',
     stats: { trion: 5, attack: 5, mobility: 5, technique: 5 },
     loadout: {
       main: ['kogetsu', 'asteroid', 'shield', 'none'],
-      sub: ['hound', 'shield', 'bagworm', 'none'],
+      sub: ['lead_bullet', 'shield', 'hound', 'bagworm'],
+    },
+  },
+  sniper: {
+    role: 'sniper',
+    tag: '狙撃',
+    stats: { trion: 5, attack: 7, mobility: 4, technique: 4 },
+    loadout: {
+      main: ['ibis', 'egret', 'asteroid', 'shield'],
+      sub: ['bagworm', 'shield', 'grasshopper', 'none'],
+    },
+  },
+  raygust: {
+    role: 'raygust',
+    tag: '突撃',
+    stats: { trion: 7, attack: 5, mobility: 4, technique: 4 },
+    loadout: {
+      main: ['raygust', 'asteroid', 'shield', 'none'],
+      sub: ['thruster', 'shield', 'bagworm', 'none'],
     },
   },
 };
+const AI_ROLE_POOL = ['attacker', 'shooter', 'allrounder', 'sniper', 'raygust'];
 
 function computeMaxTrion(stats) {
   const t = Math.max(1, Math.min(10, Number(stats?.trion) || 5));
@@ -207,6 +244,9 @@ function serializeRoom(room) {
     isRankWar: Boolean(room.isRankWar),
     mapId: room.mapId,
     weatherId: room.weatherId || 'clear',
+    cpuDifficulty: room.cpuDifficulty || 'normal',
+    cpuPreset: room.cpuPreset || 'random',
+    cpuLoadout: room.cpuLoadout || DEFAULT_CPU_LOADOUT,
     hostId: room.hostId,
     state: room.state,
     isQuickMatch: Boolean(room.isQuickMatch),
@@ -252,7 +292,16 @@ function broadcastQuickQueueStatus(format) {
   }
 }
 
-function createRoomForClients(format, mapId, weatherId, hostClient, isQuickMatch = false) {
+function createRoomForClients(
+  format,
+  mapId,
+  weatherId,
+  hostClient,
+  isQuickMatch = false,
+  cpuDifficulty = 'normal',
+  cpuPreset = 'random',
+  cpuLoadout = null
+) {
   const fcfg = FORMAT_CONFIG[format] || FORMAT_CONFIG['1v1'];
   const roomId = generateRoomId();
   const room = {
@@ -263,6 +312,9 @@ function createRoomForClients(format, mapId, weatherId, hostClient, isQuickMatch
     isRankWar: fcfg.isRankWar,
     mapId: VALID_MAPS.has(mapId) ? mapId : 'cyber_arena',
     weatherId: VALID_WEATHERS.has(weatherId) ? weatherId : 'clear',
+    cpuDifficulty: VALID_CPU_DIFFS.has(cpuDifficulty) ? cpuDifficulty : 'normal',
+    cpuPreset: VALID_CPU_PRESETS.has(cpuPreset) ? cpuPreset : 'random',
+    cpuLoadout: cpuLoadout ? sanitizeLoadout(cpuLoadout) : { main: [...DEFAULT_CPU_LOADOUT.main], sub: [...DEFAULT_CPU_LOADOUT.sub] },
     hostId: hostClient.id,
     state: 'lobby', // 'lobby' | 'playing' | 'ended'
     isQuickMatch,
@@ -271,6 +323,35 @@ function createRoomForClients(format, mapId, weatherId, hostClient, isQuickMatch
   };
   rooms.set(roomId, room);
   return room;
+}
+
+/**
+ * ルーム内で対戦ルール（人数・部隊数）が変更された際、参加メンバーを新しい有効チームへ安全に再配置する。
+ */
+function rebalanceRoomMembersForFormat(room) {
+  const counts = {};
+  for (const t of room.teams) counts[t] = 0;
+
+  const needReassign = [];
+  for (const m of room.members) {
+    if (room.teams.includes(m.team) && counts[m.team] < room.teamSize) {
+      counts[m.team]++;
+    } else {
+      needReassign.push(m);
+    }
+  }
+  for (const m of needReassign) {
+    let bestTeam = room.teams[0];
+    let bestCount = Infinity;
+    for (const t of room.teams) {
+      if (counts[t] < room.teamSize && counts[t] < bestCount) {
+        bestCount = counts[t];
+        bestTeam = t;
+      }
+    }
+    m.team = bestTeam;
+    counts[bestTeam]++;
+  }
 }
 
 function pickBalancedTeam(room) {
@@ -358,7 +439,6 @@ function startRoomMatch(room) {
   const teamSize = room.teamSize;
   const fightersList = [];
   const fightersMap = new Map();
-  const aiOrder = ['attacker', 'shooter', 'allrounder'];
 
   room.teams.forEach((team, tIdx) => {
     const members = room.members.filter((m) => m.team === team);
@@ -385,25 +465,30 @@ function startRoomMatch(room) {
       fightersMap.set(entry.id, entry);
       slot++;
     }
-    // 足りない枠をAI（CPU）で自動補充
+    // 足りない枠をAI（CPU）で自動補充（ルーム設定のCPU装備プリセット／カスタム編成を反映）
+    const chosenPreset = VALID_CPU_PRESETS.has(room.cpuPreset) ? room.cpuPreset : 'random';
+    const isCustomCpu = chosenPreset === 'custom' && room.cpuLoadout;
     while (slot < teamSize) {
-      const roleKey = aiOrder[(slot + tIdx) % aiOrder.length];
-      const preset = AI_PRESETS[roleKey];
-      const maxTrion = computeMaxTrion(preset.stats);
+      const roleKey = chosenPreset !== 'random' && AI_PRESETS[chosenPreset]
+        ? chosenPreset
+        : AI_ROLE_POOL[(slot + tIdx + Math.floor(Math.random() * AI_ROLE_POOL.length)) % AI_ROLE_POOL.length];
+      const preset = AI_PRESETS[roleKey] || AI_PRESETS.allrounder;
+      const statsObj = isCustomCpu ? { trion: 5, attack: 5, mobility: 5, technique: 5 } : { ...preset.stats };
+      const loadoutObj = isCustomCpu
+        ? { main: [...room.cpuLoadout.main], sub: [...room.cpuLoadout.sub] }
+        : { main: [...preset.loadout.main], sub: [...preset.loadout.sub] };
+      const maxTrion = computeMaxTrion(statsObj);
       const aiId = `ai_${team}_${slot}`;
-      const roleTag = roleKey === 'attacker' ? '近接' : roleKey === 'shooter' ? '射手' : '万能';
+      const roleTag = isCustomCpu ? 'カスタム' : preset.tag || '万能';
       const entry = {
         id: aiId,
         name: `CPU-${team}${slot + 1} [${roleTag}]`,
         team,
         slot,
         isAI: true,
-        role: preset.role,
-        stats: { ...preset.stats },
-        loadout: {
-          main: [...preset.loadout.main],
-          sub: [...preset.loadout.sub],
-        },
+        role: isCustomCpu ? 'custom' : preset.role,
+        stats: statsObj,
+        loadout: loadoutObj,
         maxTrion,
         trion: maxTrion,
         alive: true,
@@ -433,6 +518,9 @@ function startRoomMatch(room) {
     isRankWar: Boolean(room.isRankWar),
     mapId: room.mapId,
     weatherId: room.weatherId || 'clear',
+    cpuDifficulty: room.cpuDifficulty || 'normal',
+    cpuPreset: room.cpuPreset || 'random',
+    cpuLoadout: room.cpuLoadout || DEFAULT_CPU_LOADOUT,
     hostId: room.hostId,
     fighters: fightersList,
   });
@@ -584,7 +672,16 @@ wss.on('connection', (ws) => {
         removeFromQuickQueues(client.id);
         leaveCurrentRoom(client);
         const fmt = FORMAT_CONFIG[msg.format] ? msg.format : '1v1';
-        const room = createRoomForClients(fmt, msg.mapId, msg.weatherId, client, false);
+        const room = createRoomForClients(
+          fmt,
+          msg.mapId,
+          msg.weatherId,
+          client,
+          false,
+          msg.cpuDifficulty,
+          msg.cpuPreset,
+          msg.cpuLoadout
+        );
         addMemberToRoom(room, client, msg);
         send(client, { type: 'room_joined', room: serializeRoom(room) });
         break;
@@ -698,6 +795,77 @@ wss.on('connection', (ws) => {
         if (VALID_WEATHERS.has(msg.weatherId)) {
           room.weatherId = msg.weatherId;
           broadcastRoom(room, { type: 'room_update', room: serializeRoom(room) });
+        }
+        break;
+      }
+
+      case 'update_room_settings': {
+        const room = client.roomId ? rooms.get(client.roomId) : null;
+        if (!room || room.state !== 'lobby' || room.hostId !== client.id) break;
+        let changed = false;
+        const changes = [];
+
+        if (msg.format && FORMAT_CONFIG[msg.format] && msg.format !== room.format) {
+          const fcfg = FORMAT_CONFIG[msg.format];
+          const maxSlots = fcfg.teamSize * fcfg.teams.length;
+          if (room.members.length > maxSlots) {
+            send(client, {
+              type: 'error',
+              message: `現在の参加人数（${room.members.length}人）が選択ルールの上限（${maxSlots}人）を超えています。`,
+            });
+            send(client, { type: 'room_update', room: serializeRoom(room) });
+            break;
+          }
+          room.format = msg.format;
+          room.teamSize = fcfg.teamSize;
+          room.teams = [...fcfg.teams];
+          room.isRankWar = fcfg.isRankWar;
+          rebalanceRoomMembersForFormat(room);
+          changed = true;
+          const fmtLabel =
+            msg.format === 'rank3' ? 'B級ランク3部隊' : msg.format === 'rank4' ? 'B級ランク4部隊' : msg.format.toUpperCase();
+          changes.push(`ルール→${fmtLabel}`);
+        }
+
+        if (msg.mapId && VALID_MAPS.has(msg.mapId) && msg.mapId !== room.mapId) {
+          room.mapId = msg.mapId;
+          changed = true;
+          changes.push('ステージ変更');
+        }
+
+        if (msg.weatherId && VALID_WEATHERS.has(msg.weatherId) && msg.weatherId !== room.weatherId) {
+          room.weatherId = msg.weatherId;
+          changed = true;
+          changes.push('天候変更');
+        }
+
+        if (msg.cpuDifficulty && VALID_CPU_DIFFS.has(msg.cpuDifficulty) && msg.cpuDifficulty !== room.cpuDifficulty) {
+          room.cpuDifficulty = msg.cpuDifficulty;
+          changed = true;
+          const dLabel = msg.cpuDifficulty === 'easy' ? 'LV.1' : msg.cpuDifficulty === 'hard' ? 'LV.3' : 'LV.2';
+          changes.push(`CPU強さ→${dLabel}`);
+        }
+
+        if (msg.cpuPreset && VALID_CPU_PRESETS.has(msg.cpuPreset) && msg.cpuPreset !== room.cpuPreset) {
+          room.cpuPreset = msg.cpuPreset;
+          changed = true;
+          changes.push(`CPU装備→${CPU_PRESET_LABELS[msg.cpuPreset] || msg.cpuPreset}`);
+        }
+
+        if (msg.cpuLoadout) {
+          room.cpuLoadout = sanitizeLoadout(msg.cpuLoadout);
+          changed = true;
+          if (!changes.some((c) => c.startsWith('CPU装備'))) {
+            changes.push('CPUカスタム編成更新');
+          }
+        }
+
+        if (changed) {
+          broadcastRoom(room, {
+            type: 'room_update',
+            room: serializeRoom(room),
+            notice: `ホストがルーム設定を変更しました（${changes.join(' / ')}）`,
+          });
         }
         break;
       }

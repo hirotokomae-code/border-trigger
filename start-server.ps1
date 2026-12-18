@@ -67,6 +67,9 @@ namespace BorderTriggerServer {
     public bool IsRankWar;
     public string MapId;
     public string WeatherId;
+    public string CpuDifficulty;
+    public string CpuPreset;
+    public Dictionary<string, object> CpuLoadout;
     public string HostId;
     public string State; // lobby | playing | ended
     public bool IsQuickMatch;
@@ -534,6 +537,81 @@ namespace BorderTriggerServer {
       return "clear";
     }
 
+    private string ValidCpuDifficulty(string diff) {
+      if (diff == "easy" || diff == "hard") return diff;
+      return "normal";
+    }
+
+    private string ValidCpuPreset(string preset) {
+      if (preset == "allrounder" || preset == "attacker" || preset == "shooter" || preset == "sniper" || preset == "raygust" || preset == "custom") return preset;
+      return "random";
+    }
+
+    private string CpuPresetLabel(string preset) {
+      switch (preset) {
+        case "allrounder": return "バランス型";
+        case "attacker": return "アタッカー特化";
+        case "shooter": return "シューター特化";
+        case "sniper": return "スナイパー型";
+        case "raygust": return "レイガスト突撃";
+        case "custom": return "カスタム編成";
+        default: return "ランダム";
+      }
+    }
+
+    private Dictionary<string, object> DefaultCpuLoadout() {
+      return new Dictionary<string, object> {
+        { "main", new object[] { "kogetsu", "asteroid", "meteora", "shield" } },
+        { "sub",  new object[] { "senku", "hound", "grasshopper", "bagworm" } },
+      };
+    }
+
+    private bool IsKnownFormat(string fmt) {
+      return fmt == "1v1" || fmt == "2v2" || fmt == "3v3" || fmt == "rank3" || fmt == "rank4";
+    }
+
+    private bool IsKnownMap(string mapId) {
+      return mapId == "cyber_arena" || mapId == "urban_city" || mapId == "shopping_mall" || mapId == "riverbank";
+    }
+
+    private bool IsKnownWeather(string weatherId) {
+      return weatherId == "clear" || weatherId == "fog" || weatherId == "blackout";
+    }
+
+    private bool IsKnownCpuDifficulty(string diff) {
+      return diff == "easy" || diff == "normal" || diff == "hard";
+    }
+
+    private bool IsKnownCpuPreset(string preset) {
+      return preset == "random" || preset == "allrounder" || preset == "attacker" || preset == "shooter" || preset == "sniper" || preset == "raygust" || preset == "custom";
+    }
+
+    private void RebalanceRoomMembersLocked(Room room) {
+      var counts = new Dictionary<string, int>();
+      foreach (string t in room.Teams) counts[t] = 0;
+
+      var needReassign = new List<RoomMember>();
+      foreach (var m in room.Members) {
+        if (room.Teams.Contains(m.Team) && counts[m.Team] < room.TeamSize) {
+          counts[m.Team]++;
+        } else {
+          needReassign.Add(m);
+        }
+      }
+      foreach (var m in needReassign) {
+        string bestTeam = room.Teams[0];
+        int bestCount = int.MaxValue;
+        foreach (string t in room.Teams) {
+          if (counts[t] < room.TeamSize && counts[t] < bestCount) {
+            bestCount = counts[t];
+            bestTeam = t;
+          }
+        }
+        m.Team = bestTeam;
+        counts[bestTeam]++;
+      }
+    }
+
     private string GenerateRoomIdLocked() {
       for (int tries = 0; tries < 200; tries++) {
         var sb = new StringBuilder(4);
@@ -565,6 +643,9 @@ namespace BorderTriggerServer {
         { "isRankWar", room.IsRankWar },
         { "mapId", room.MapId },
         { "weatherId", room.WeatherId ?? "clear" },
+        { "cpuDifficulty", room.CpuDifficulty ?? "normal" },
+        { "cpuPreset", room.CpuPreset ?? "random" },
+        { "cpuLoadout", room.CpuLoadout ?? DefaultCpuLoadout() },
         { "hostId", room.HostId },
         { "state", room.State },
         { "isQuickMatch", room.IsQuickMatch },
@@ -572,7 +653,7 @@ namespace BorderTriggerServer {
       };
     }
 
-    private Room CreateRoomLocked(string format, string mapId, string weatherId, ClientConn host, bool isQuick) {
+    private Room CreateRoomLocked(string format, string mapId, string weatherId, ClientConn host, bool isQuick, string cpuDifficulty = "normal", string cpuPreset = "random", object cpuLoadoutRaw = null) {
       string fmt = NormalizeFormat(format);
       int ts = FormatTeamSize(fmt);
       string[] teams = FormatTeams(fmt);
@@ -585,6 +666,9 @@ namespace BorderTriggerServer {
         IsRankWar = (fmt == "rank3" || fmt == "rank4"),
         MapId = ValidMap(mapId),
         WeatherId = ValidWeather(weatherId),
+        CpuDifficulty = ValidCpuDifficulty(cpuDifficulty),
+        CpuPreset = ValidCpuPreset(cpuPreset),
+        CpuLoadout = cpuLoadoutRaw != null ? SanitizeLoadout(cpuLoadoutRaw) : DefaultCpuLoadout(),
         HostId = host.Id,
         State = "lobby",
         IsQuickMatch = isQuick,
@@ -734,29 +818,48 @@ namespace BorderTriggerServer {
     private Dictionary<string, object> AiStats(string role) {
       if (role == "attacker") return new Dictionary<string, object> { { "trion", 4 }, { "attack", 7 }, { "mobility", 6 }, { "technique", 3 } };
       if (role == "shooter")  return new Dictionary<string, object> { { "trion", 7 }, { "attack", 5 }, { "mobility", 3 }, { "technique", 5 } };
+      if (role == "sniper")   return new Dictionary<string, object> { { "trion", 5 }, { "attack", 7 }, { "mobility", 4 }, { "technique", 4 } };
+      if (role == "raygust")  return new Dictionary<string, object> { { "trion", 7 }, { "attack", 5 }, { "mobility", 4 }, { "technique", 4 } };
       return new Dictionary<string, object> { { "trion", 5 }, { "attack", 5 }, { "mobility", 5 }, { "technique", 5 } };
     }
 
     private Dictionary<string, object> AiLoadout(string role) {
       if (role == "attacker") return new Dictionary<string, object> {
         { "main", new object[] { "kogetsu", "scorpion", "shield", "none" } },
-        { "sub",  new object[] { "scorpion", "shield", "bagworm", "none" } },
+        { "sub",  new object[] { "senku", "scorpion", "shield", "bagworm" } },
       };
       if (role == "shooter") return new Dictionary<string, object> {
-        { "main", new object[] { "asteroid", "hound", "shield", "none" } },
+        { "main", new object[] { "asteroid", "viper", "shield", "none" } },
         { "sub",  new object[] { "hound", "shield", "bagworm", "asteroid" } },
+      };
+      if (role == "sniper") return new Dictionary<string, object> {
+        { "main", new object[] { "ibis", "egret", "asteroid", "shield" } },
+        { "sub",  new object[] { "bagworm", "shield", "grasshopper", "none" } },
+      };
+      if (role == "raygust") return new Dictionary<string, object> {
+        { "main", new object[] { "raygust", "asteroid", "shield", "none" } },
+        { "sub",  new object[] { "thruster", "shield", "bagworm", "none" } },
       };
       return new Dictionary<string, object> {
         { "main", new object[] { "kogetsu", "asteroid", "shield", "none" } },
-        { "sub",  new object[] { "hound", "shield", "bagworm", "none" } },
+        { "sub",  new object[] { "lead_bullet", "shield", "hound", "bagworm" } },
       };
+    }
+
+    private string AiTag(string role) {
+      if (role == "attacker") return "近接";
+      if (role == "shooter")  return "射手";
+      if (role == "sniper")   return "狙撃";
+      if (role == "raygust")  return "突撃";
+      return "万能";
     }
 
     private void StartRoomMatchLocked(Room room) {
       if (room.State == "playing") return;
       var match = new MatchState { StartedAt = DateTime.UtcNow };
       var list = new List<object>();
-      string[] aiOrder = new[] { "attacker", "shooter", "allrounder" };
+      string[] aiPool = new[] { "attacker", "shooter", "allrounder", "sniper", "raygust" };
+      string chosenPreset = ValidCpuPreset(room.CpuPreset);
 
       for (int tIdx = 0; tIdx < room.Teams.Length; tIdx++) {
         string team = room.Teams[tIdx];
@@ -772,11 +875,18 @@ namespace BorderTriggerServer {
           slot++;
         }
         while (slot < room.TeamSize) {
-          string role = aiOrder[(slot + tIdx) % aiOrder.Length];
-          var st = AiStats(role);
-          var lo = AiLoadout(role);
+          bool isCustomCpu = (chosenPreset == "custom" && room.CpuLoadout != null);
+          string role = isCustomCpu
+            ? "custom"
+            : (chosenPreset != "random"
+              ? chosenPreset
+              : aiPool[(slot + tIdx + rng.Next(aiPool.Length)) % aiPool.Length]);
+          var st = isCustomCpu
+            ? new Dictionary<string, object> { { "trion", 5 }, { "attack", 5 }, { "mobility", 5 }, { "technique", 5 } }
+            : AiStats(role);
+          var lo = isCustomCpu ? room.CpuLoadout : AiLoadout(role);
           int maxT = 155 + IntVal(st, "trion", 5) * 15;
-          string tag = role == "attacker" ? "近接" : role == "shooter" ? "射手" : "万能";
+          string tag = isCustomCpu ? "カスタム" : AiTag(role);
           var f = new MatchFighter {
             Id = "ai_" + team + "_" + slot,
             Name = "CPU-" + team + (slot + 1) + " [" + tag + "]",
@@ -801,6 +911,8 @@ namespace BorderTriggerServer {
         { "isRankWar", room.IsRankWar },
         { "mapId", room.MapId },
         { "weatherId", room.WeatherId ?? "clear" },
+        { "cpuDifficulty", room.CpuDifficulty ?? "normal" },
+        { "cpuPreset", room.CpuPreset ?? "random" },
         { "hostId", room.HostId },
         { "fighters", list },
       });
@@ -892,7 +1004,16 @@ namespace BorderTriggerServer {
           case "create_room": {
             RemoveFromQuickQueuesLocked(client.Id);
             LeaveRoomLocked(client);
-            var room = CreateRoomLocked(Str(msg, "format", "1v1"), Str(msg, "mapId", "cyber_arena"), Str(msg, "weatherId", "clear"), client, false);
+            var room = CreateRoomLocked(
+              Str(msg, "format", "1v1"),
+              Str(msg, "mapId", "cyber_arena"),
+              Str(msg, "weatherId", "clear"),
+              client,
+              false,
+              Str(msg, "cpuDifficulty", "normal"),
+              Str(msg, "cpuPreset", "random"),
+              msg.ContainsKey("cpuLoadout") ? msg["cpuLoadout"] : null
+            );
             AddMemberLocked(room, client, Str(msg, "name"), SanitizeStats(msg.ContainsKey("stats") ? msg["stats"] : null), SanitizeLoadout(msg.ContainsKey("loadout") ? msg["loadout"] : null));
             SendJson(client, new Dictionary<string, object> { { "type", "room_joined" }, { "room", SerializeRoom(room) } });
             break;
@@ -1002,6 +1123,82 @@ namespace BorderTriggerServer {
             if (string.IsNullOrEmpty(client.RoomId) || !rooms.TryGetValue(client.RoomId, out room) || room.State != "lobby" || room.HostId != client.Id) break;
             room.WeatherId = ValidWeather(Str(msg, "weatherId"));
             BroadcastRoomLocked(room, new Dictionary<string, object> { { "type", "room_update" }, { "room", SerializeRoom(room) } });
+            break;
+          }
+
+          case "update_room_settings": {
+            Room room;
+            if (string.IsNullOrEmpty(client.RoomId) || !rooms.TryGetValue(client.RoomId, out room) || room.State != "lobby" || room.HostId != client.Id) break;
+            bool changed = false;
+            var changes = new List<string>();
+
+            string nextFmt = Str(msg, "format");
+            if (!string.IsNullOrEmpty(nextFmt) && IsKnownFormat(nextFmt) && nextFmt != room.Format) {
+              int nextTs = FormatTeamSize(nextFmt);
+              string[] nextTeams = FormatTeams(nextFmt);
+              int maxSlots = nextTs * nextTeams.Length;
+              if (room.Members.Count > maxSlots) {
+                SendJson(client, new Dictionary<string, object> {
+                  { "type", "error" },
+                  { "message", "現在の参加人数（" + room.Members.Count + "人）が選択ルールの上限（" + maxSlots + "人）を超えています。" },
+                });
+                SendJson(client, new Dictionary<string, object> { { "type", "room_update" }, { "room", SerializeRoom(room) } });
+                break;
+              }
+              room.Format = nextFmt;
+              room.TeamSize = nextTs;
+              room.Teams = nextTeams;
+              room.IsRankWar = (nextFmt == "rank3" || nextFmt == "rank4");
+              RebalanceRoomMembersLocked(room);
+              changed = true;
+              string fmtLabel = nextFmt == "rank3" ? "B級ランク3部隊" : nextFmt == "rank4" ? "B級ランク4部隊" : nextFmt.ToUpperInvariant();
+              changes.Add("ルール→" + fmtLabel);
+            }
+
+            string nextMap = Str(msg, "mapId");
+            if (!string.IsNullOrEmpty(nextMap) && IsKnownMap(nextMap) && nextMap != room.MapId) {
+              room.MapId = nextMap;
+              changed = true;
+              changes.Add("ステージ変更");
+            }
+
+            string nextWeather = Str(msg, "weatherId");
+            if (!string.IsNullOrEmpty(nextWeather) && IsKnownWeather(nextWeather) && nextWeather != (room.WeatherId ?? "clear")) {
+              room.WeatherId = nextWeather;
+              changed = true;
+              changes.Add("天候変更");
+            }
+
+            string nextDiff = Str(msg, "cpuDifficulty");
+            if (!string.IsNullOrEmpty(nextDiff) && IsKnownCpuDifficulty(nextDiff) && nextDiff != (room.CpuDifficulty ?? "normal")) {
+              room.CpuDifficulty = nextDiff;
+              changed = true;
+              string dLabel = nextDiff == "easy" ? "LV.1" : nextDiff == "hard" ? "LV.3" : "LV.2";
+              changes.Add("CPU強さ→" + dLabel);
+            }
+
+            string nextPreset = Str(msg, "cpuPreset");
+            if (!string.IsNullOrEmpty(nextPreset) && IsKnownCpuPreset(nextPreset) && nextPreset != (room.CpuPreset ?? "random")) {
+              room.CpuPreset = nextPreset;
+              changed = true;
+              changes.Add("CPU装備→" + CpuPresetLabel(nextPreset));
+            }
+
+            if (msg.ContainsKey("cpuLoadout") && msg["cpuLoadout"] != null) {
+              room.CpuLoadout = SanitizeLoadout(msg["cpuLoadout"]);
+              changed = true;
+              if (!changes.Any(c => c.StartsWith("CPU装備"))) {
+                changes.Add("CPUカスタム編成更新");
+              }
+            }
+
+            if (changed) {
+              BroadcastRoomLocked(room, new Dictionary<string, object> {
+                { "type", "room_update" },
+                { "room", SerializeRoom(room) },
+                { "notice", "ホストがルーム設定を変更しました（" + string.Join(" / ", changes) + "）" },
+              });
+            }
             break;
           }
 
