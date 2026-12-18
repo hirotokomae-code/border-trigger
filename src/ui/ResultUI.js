@@ -9,6 +9,7 @@ export class ResultUI {
     this.elBanner = document.getElementById('result-banner');
     this.elSubtitle = document.getElementById('result-subtitle');
     this.elStatsGrid = document.getElementById('result-stats-grid');
+    this.elRankCard = document.getElementById('result-rank-card');
     this.elRoster = document.getElementById('result-roster');
     this.btnRematch = document.getElementById('btn-rematch');
     this.btnReturnSetup = document.getElementById('btn-return-setup');
@@ -23,7 +24,7 @@ export class ResultUI {
     });
   }
 
-  show({ victory, elapsedSec, player, fighters, isPvP = false, isRankWar = false, squadScores = null, myNetTeam = 'A' }) {
+  show({ victory, elapsedSec, player, fighters, isPvP = false, isRankWar = false, squadScores = null, myNetTeam = 'A', careerSummary = null }) {
     this.elBanner.textContent = victory
       ? isRankWar ? 'RANK #1 — VICTORY' : 'VICTORY'
       : isRankWar ? 'RANK WAR FINISHED' : 'DEFEAT';
@@ -55,6 +56,40 @@ export class ResultUI {
       <div class="result-stat-box"><span>あなたの撃破数</span><strong>${player ? player.kills : 0}</strong></div>
       <div class="result-stat-box"><span>与ダメージ合計</span><strong>${player ? Math.round(player.damageDealt) : 0}</strong></div>
     `;
+
+    // ボーダーランク進捗＆昇格演出カード
+    if (this.elRankCard) {
+      if (careerSummary && careerSummary.afterRank) {
+        const { earnedPts, breakdown, beforeRank, afterRank, promoted, winStreak } = careerSummary;
+        const pct = Math.round(afterRank.progress * 100);
+        const parts = [`基本 +${breakdown.basePts}`];
+        if (breakdown.killPts > 0) parts.push(`撃破 +${breakdown.killPts}`);
+        if (breakdown.dmgPts > 0) parts.push(`与ダメ +${breakdown.dmgPts}`);
+        if (breakdown.rwBonus > 0) parts.push(`ランク戦Pt +${breakdown.rwBonus}`);
+        if (breakdown.streakBonus > 0) parts.push(`${winStreak}連勝 +${breakdown.streakBonus}`);
+
+        this.elRankCard.classList.remove('hidden');
+        this.elRankCard.classList.toggle('promoted', Boolean(promoted));
+        this.elRankCard.style.setProperty('--rk-col', afterRank.current.color);
+        this.elRankCard.innerHTML = `
+          ${promoted ? `<div class="rank-up-banner">★ RANK UP! ${beforeRank.current.name} → ${afterRank.current.name} ★</div>` : ''}
+          <div class="rrc-head">
+            <div class="rrc-rank">
+              <span class="rrc-tag">BORDER RANK</span>
+              <strong>${afterRank.current.name}</strong>
+            </div>
+            <div class="rrc-gain">
+              <strong>+${earnedPts} RP</strong>
+              <span>累計 ${afterRank.pts} pt${afterRank.next ? ` / 次階級まであと ${afterRank.remaining} pt` : ' (MAX)'}</span>
+            </div>
+          </div>
+          <div class="rrc-bar-bg"><div class="rrc-bar-fg" style="width:${pct}%"></div></div>
+          <div class="rrc-breakdown">${parts.join(' · ')}</div>
+        `;
+      } else {
+        this.elRankCard.classList.add('hidden');
+      }
+    }
 
     this.elRoster.innerHTML = '';
 
