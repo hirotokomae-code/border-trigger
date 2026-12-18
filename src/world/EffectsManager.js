@@ -57,6 +57,21 @@ export class EffectsManager {
       });
     }
     this._cubeCursor = 0;
+
+    // 障害物へ貼り付くレッドバレット鉛の重り（共有ジオメトリ・マテリアルで軽量描画、最大16個）
+    this._leadWeightGeo = new THREE.BoxGeometry(0.50, 0.50, 0.50);
+    this._leadWeightEdgeGeo = new THREE.EdgesGeometry(this._leadWeightGeo);
+    this._leadWeightMat = new THREE.MeshLambertMaterial({
+      color: 0x16141f,
+      emissive: new THREE.Color(0x2d1646),
+      emissiveIntensity: 0.55,
+    });
+    this._leadWeightEdgeMat = new THREE.LineBasicMaterial({
+      color: 0x7c3aed,
+      transparent: true,
+      opacity: 0.8,
+    });
+    this._leadObstacleWeights = [];
   }
 
   _spawnPooledCube(pos, colorHex, opts = {}) {
@@ -142,6 +157,10 @@ export class EffectsManager {
       slot.light.intensity = 0;
       slot.life = 0;
     }
+    for (const w of this._leadObstacleWeights) {
+      if (w.group && w.group.parent) w.group.parent.remove(w.group);
+    }
+    this._leadObstacleWeights = [];
   }
 
   /**
@@ -655,19 +674,19 @@ export class EffectsManager {
   }
 
   /**
-   * アイビス狙撃ビーム：極太の高エネルギー貫通ビーム＋白熱芯
+   * スナイパー狙撃ビーム：瞬間エネルギー閃光＋位置特定可能な1.8秒残る太めの白い弾道トレイル
    */
   spawnSniperBeam(from, to, color = 0xf43f5e) {
     const dist = from.distanceTo(to);
     if (dist < 0.1) return;
 
-    const createRay = (radius, col, mult, life) => {
+    const createRay = (radius, col, mult, life, baseOpacity = 0.96, slowFade = false) => {
       const geo = new THREE.CylinderGeometry(radius, radius, dist, 8);
       geo.rotateX(Math.PI / 2);
       const mat = new THREE.MeshBasicMaterial({
         color: new THREE.Color(col).multiplyScalar(mult),
         transparent: true,
-        opacity: 0.96,
+        opacity: baseOpacity,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
         toneMapped: false,
@@ -683,15 +702,27 @@ export class EffectsManager {
         life,
         disposeGeo: true,
         update: (it, _dt, t) => {
-          const w = Math.max(0.04, 1 - t);
-          it.mesh.scale.set(w, w, 1);
-          it.mesh.material.opacity = (1 - t) * 0.96;
+          if (slowFade) {
+            // 発砲後しばらく太く白く残り、1.8秒かけて位置バレ用の煙状トレイルとして徐々に消える
+            const w = Math.max(0.18, 1 - t * 0.72);
+            it.mesh.scale.set(w, w, 1);
+            const alphaCurve = t < 0.28 ? 1.0 : Math.max(0, 1 - (t - 0.28) / 0.72);
+            it.mesh.material.opacity = alphaCurve * baseOpacity;
+          } else {
+            const w = Math.max(0.04, 1 - t);
+            it.mesh.scale.set(w, w, 1);
+            it.mesh.material.opacity = (1 - t) * baseOpacity;
+          }
         },
       });
     };
 
-    createRay(0.22, color, 1.55, 0.42);
-    createRay(0.08, 0xffffff, 1.85, 0.28);
+    // 1. 武器色の瞬間エネルギー外殻（0.45秒）
+    createRay(0.20, color, 1.5, 0.45, 0.92, false);
+    // 2. 位置特定用の太めの白い弾道トレイル（1.80秒間空中に残存）
+    createRay(0.14, 0xffffff, 1.35, 1.80, 0.84, true);
+    // 3. 白熱芯（1.15秒）
+    createRay(0.055, 0xffffff, 1.85, 1.15, 0.96, false);
   }
 
   /**
@@ -789,6 +820,47 @@ export class EffectsManager {
         opacity: 0.95,
       });
     }
+  }
+
+  /**
+   * 障害物にレッドバレットが命中した際、壁を壊さず黒い鉛の重りブロックを貼り付ける演出（共有リソース軽量版）
+   */
+  spawnLeadObstacleWeight(hitPoint, normal, solid = null, duration = 8.5) {
+    this.spawnLeadImpact(hitPoint);
+
+    // 最大16個まで維持（古いものから自動回収してFPSを維持）
+    while (this._leadObstacleWeights.length >= 16) {
+      const oldest = this._leadObstacleWeights.shift();
+      if (oldest && oldest.group && oldest.group.parent) {
+        oldest.group.parent.remove(oldest.group);
+      }
+    }
+
+    const group = new THREE.Group();
+    const cube = new THREE.Mesh(this._leadWeightGeo, this._leadWeightMat);
+    const edges = new THREE.LineSegments(this._leadWeightEdgeGeo, this._leadWeightEdgeMat);
+    group.add(cube, edges);
+
+    const n = normal && normal.lengthSq && normal.lengthSq() > 0.01
+      ? normal.clone().normalize()
+      : new THREE.Vector3(0, 1, 0);
+    group.position.copy(hitPoint).addScaledVector(n, 0.18);
+    group.rotation.set(
+      (Math.random() - 0.5) * 0.45,
+      (Math.random() - 0.5) * 0.65,
+      (Math.random() - 0.5) * 0.45
+    );
+    const targetScale = 0.85 + Math.random() * 0.35;
+    group.scale.setScalar(0.22);
+    this.scene.add(group);
+
+    this._leadObstacleWeights.push({
+      group,
+      solid,
+      age: 0,
+      life: duration,
+      targetScale,
+    });
   }
 
   /**
@@ -1223,6 +1295,29 @@ export class EffectsManager {
         p.mesh.scale.set(p.scaleX * s, p.scaleY * s, p.scaleZ * s);
       }
       p.mat.opacity = (1 - t) * p.baseOpacity;
+    }
+
+    // 障害物に貼り付いた鉛の重りのポップ・寿命・壁破壊連動消滅を更新
+    for (let i = this._leadObstacleWeights.length - 1; i >= 0; i--) {
+      const w = this._leadObstacleWeights[i];
+      w.age += dt;
+      const wallGone = Boolean(w.solid && w.solid.destroyed);
+      if (wallGone || w.age >= w.life) {
+        if (w.group.parent) w.group.parent.remove(w.group);
+        if (!wallGone) this.spawnLeadShatter(w.group.position);
+        this._leadObstacleWeights.splice(i, 1);
+        continue;
+      }
+      if (w.age < 0.12) {
+        const k = w.age / 0.12;
+        const s = 0.22 + (w.targetScale - 0.22) * (1 - Math.pow(1 - k, 3));
+        w.group.scale.setScalar(s);
+      } else if (w.life - w.age < 0.45) {
+        const s = w.targetScale * Math.max(0.05, (w.life - w.age) / 0.45);
+        w.group.scale.setScalar(s);
+      } else {
+        w.group.scale.setScalar(w.targetScale);
+      }
     }
 
     for (let i = this.items.length - 1; i >= 0; i--) {
