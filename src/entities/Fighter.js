@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { PHYSICS, computeDerivedStats } from '../config/constants.js';
+import { PHYSICS, COMBAT_CONFIG, NET_CONFIG, computeDerivedStats } from '../config/constants.js';
 import { TRIGGER_CATEGORIES, getTriggerDef, isAttackTrigger } from '../config/triggers.js';
 import { CharacterModel } from './CharacterModel.js';
 
@@ -16,6 +16,9 @@ export class Fighter {
     this.isRemote = Boolean(config.isRemote);
     this.isAI = Boolean(config.isAI);
     this.aiRole = config.aiRole || 'allrounder';
+    this.isTrainingDummy = Boolean(config.isTrainingDummy);
+    this.isInvincible = Boolean(config.isInvincible);
+    this.dummyReviveTimer = 0;
     this.damageScale = config.damageScale ?? 1.0;
 
     this.stats = { ...config.stats };
@@ -111,7 +114,6 @@ export class Fighter {
 
     // 高速移動（グラスホッパー・ステップ ＆ スラスター噴射）
     this.stepTimer = 0;
-    this.stepCooldownTimer = 0;
     this.stepDir = new THREE.Vector3();
     this.grasshopperStepSpeed = 23;
     this.thrusterActive = false;
@@ -395,7 +397,7 @@ export class Fighter {
   }
 
   notifyRangedFire() {
-    this.shieldShootTimer = 0.55;
+    this.shieldShootTimer = COMBAT_CONFIG.SHIELD_COMPACT_DURATION;
   }
 
   isShieldCompact() {
@@ -530,7 +532,6 @@ export class Fighter {
     this.optionFlashTimers.main = Math.max(0, this.optionFlashTimers.main - dt);
     this.optionFlashTimers.sub = Math.max(0, this.optionFlashTimers.sub - dt);
     this.switchLockTimer = Math.max(0, this.switchLockTimer - dt);
-    this.stepCooldownTimer = Math.max(0, this.stepCooldownTimer - dt);
     this.shieldBrokenTimer = Math.max(0, this.shieldBrokenTimer - dt);
     this.shieldShootTimer = Math.max(0, this.shieldShootTimer - dt);
     this.energyRegenDelayTimer = Math.max(0, this.energyRegenDelayTimer - dt);
@@ -591,9 +592,6 @@ export class Fighter {
       this.leadTimer -= dt;
       if (this.leadTimer <= 0) {
         this.clearLeadWeights(effects);
-        if (this.isPlayer && effects) {
-          // 自然解除完了
-        }
       }
     }
 
@@ -611,29 +609,25 @@ export class Fighter {
       speed *= PHYSICS.TRION_LEAK_SPEED_MULT;
     }
     if (this.shieldActive) {
-      speed *= 0.82;
+      speed *= COMBAT_CONFIG.SHIELD_MOVE_SPEED_MULT;
     }
     if (this.isScoped()) {
       const sniperId = this.getActiveSniperId();
       if (sniperId === 'ibis') {
         speed *= getTriggerDef('ibis').scopedMoveMult ?? 0.55;
       } else {
-        speed *= sniperId === 'lightning' ? 0.78 : 0.58;
+        speed *= sniperId === 'lightning' ? COMBAT_CONFIG.SCOPED_SPEED_LIGHTNING : COMBAT_CONFIG.SCOPED_SPEED_DEFAULT;
       }
     }
     if (this.wireSpeedMult !== 1.0) {
       speed *= this.wireSpeedMult;
     }
     let leadJumpMult = 1.0;
-    if (this.leadStacks >= 3) {
-      speed *= 0.08;
-      leadJumpMult = 0;
-    } else if (this.leadStacks === 2) {
-      speed *= 0.44;
-      leadJumpMult = 0.42;
-    } else if (this.leadStacks === 1) {
-      speed *= 0.58;
-      leadJumpMult = 0.55;
+    if (this.leadStacks > 0) {
+      const tier = Math.min(3, this.leadStacks);
+      const penalty = COMBAT_CONFIG.LEAD_STACK_PENALTIES[tier];
+      speed *= penalty.speedMult;
+      leadJumpMult = penalty.jumpMult;
     }
 
     // 入力方向をワールド空間へ変換
@@ -714,7 +708,7 @@ export class Fighter {
   consumeEnergy(amount) {
     this.energy = Math.max(0, this.energy - amount);
     if (amount > 0) {
-      this.energyRegenDelayTimer = Math.max(this.energyRegenDelayTimer, 0.65);
+      this.energyRegenDelayTimer = Math.max(this.energyRegenDelayTimer, COMBAT_CONFIG.ENERGY_REGEN_DELAY);
     }
   }
 
@@ -800,6 +794,13 @@ export class Fighter {
         this.getActiveTriggerId('sub') === 'bagworm';
     }
     this.chameleonActive = Boolean(s.ch);
+    if (typeof s.sc !== 'undefined') {
+      const mId = this.getActiveTriggerId('main');
+      const sId = this.getActiveTriggerId('sub');
+      const isSn = (id) => id === 'ibis' || id === 'lightning' || id === 'egret';
+      if (isSn(mId)) this.triggerModes.main[mId] = s.sc ? 1 : 0;
+      if (isSn(sId)) this.triggerModes.sub[sId] = s.sc ? 1 : 0;
+    }
     if (typeof s.shp === 'number') this.shieldHp = s.shp;
     if (typeof s.sb === 'number') this.shieldBrokenTimer = s.sb;
     if (typeof s.ld === 'number') this.leadStacks = s.ld;
@@ -813,13 +814,13 @@ export class Fighter {
     if (!this.alive) return;
     // パケット間の微小な揺らぎを最大0.12秒の速度外挿で予測し、ワープ・震えを抑制
     this.netTarget.sincePacket = Math.min(0.18, (this.netTarget.sincePacket || 0) + dt);
-    if (this.netTarget.sincePacket <= 0.12) {
-      this.netTarget.pos.x += this.netTarget.vel.x * dt * 0.65;
-      this.netTarget.pos.z += this.netTarget.vel.z * dt * 0.65;
+    if (this.netTarget.sincePacket <= NET_CONFIG.EXTRAPOLATION_MAX_SEC) {
+      this.netTarget.pos.x += this.netTarget.vel.x * dt * NET_CONFIG.EXTRAPOLATION_FACTOR;
+      this.netTarget.pos.z += this.netTarget.vel.z * dt * NET_CONFIG.EXTRAPOLATION_FACTOR;
     }
 
     const dist = this.position.distanceTo(this.netTarget.pos);
-    if (dist > 10) {
+    if (dist > NET_CONFIG.SNAP_TELEPORT_DIST) {
       this.position.copy(this.netTarget.pos);
     } else {
       const posAlpha = 1 - Math.exp(-16 * dt);
@@ -862,45 +863,65 @@ export class Fighter {
   }
 
   /**
-   * オンラインPvP用：シールド軽減・貫通・破壊を計算してサーバー報告用データを返す（HP自体は変更しない）
+   * 正面シールド／レイガスト盾による防御・貫通・耐久減少の共通計算（重複排除）。
    */
-  evaluateIncomingDamage(rawDamage, attacker, hitFromPos, extraPierce = 0, shieldDamageBonus = 1.0) {
-    if (!this.alive) {
-      return { applied: 0, blocked: false, shieldHpAfter: this.shieldHp, shieldBroken: false };
-    }
+  _computeFrontalShieldDefense(rawDamage, attacker, hitFromPos, extraPierce = 0, shieldDamageBonus = 1.0) {
     let damage = rawDamage;
     let blocked = false;
     let shieldHpAfter = this.shieldHp;
     let shieldBroken = false;
+    let isRaygust = false;
+    let mode = null;
+    let fwd = null;
 
     if (this.shieldActive && this.shieldHp > 0 && hitFromPos) {
       const toAttack = new THREE.Vector3().subVectors(hitFromPos, this.position);
       toAttack.y = 0;
       if (toAttack.lengthSq() > 0.001) {
         toAttack.normalize();
-        const fwd = this.getForwardVector();
+        fwd = this.getForwardVector();
         const dot = fwd.dot(toAttack);
-        const isRaygust = this.shieldSource === 'raygust';
-        const mode = isRaygust ? this.getRaygustMode(this.shieldHand) : this.getShieldMode(this.shieldHand);
+        isRaygust = this.shieldSource === 'raygust';
+        mode = isRaygust ? this.getRaygustMode(this.shieldHand) : this.getShieldMode(this.shieldHand);
         let blockAngle = mode.blockAngleDeg || 155;
-        if (this.isShieldCompact()) blockAngle = Math.min(blockAngle, 108);
+        if (this.isShieldCompact()) blockAngle = Math.min(blockAngle, COMBAT_CONFIG.SHIELD_COMPACT_MAX_ANGLE_DEG);
         const dmgMult = mode.damageMult || 0.45;
         const minDot = Math.cos(((blockAngle * 0.5) * Math.PI) / 180);
 
         if (dot >= minDot) {
           blocked = true;
-          const pierce = Math.min(0.85, (attacker ? attacker.derived.shieldPierce : 0.1) + extraPierce);
+          const pierce = Math.min(COMBAT_CONFIG.SHIELD_MAX_PIERCE, (attacker ? attacker.derived.shieldPierce : 0.1) + extraPierce);
           const shieldAbsorb = damage * dmgMult * (1 + extraPierce * 0.9) * shieldDamageBonus;
           shieldHpAfter = Math.max(0, this.shieldHp - shieldAbsorb);
-          const leakFactor = isRaygust ? pierce * 0.12 : mode.id === 'focused' ? pierce * 0.12 : pierce * 0.48;
-          damage = shieldHpAfter > 0 ? damage * leakFactor : damage * 0.65;
+          const leakFactor = isRaygust
+            ? pierce * COMBAT_CONFIG.SHIELD_LEAK_RAYGUST
+            : mode.id === 'focused'
+              ? pierce * COMBAT_CONFIG.SHIELD_LEAK_FOCUSED
+              : pierce * COMBAT_CONFIG.SHIELD_LEAK_WIDE;
+          damage = shieldHpAfter > 0 ? damage * leakFactor : damage * COMBAT_CONFIG.SHIELD_BROKEN_FALLBACK_MULT;
           shieldBroken = shieldHpAfter <= 0;
         }
       }
     }
 
-    const applied = Math.max(0, Math.round(damage));
-    return { applied, blocked, shieldHpAfter, shieldBroken };
+    return { damage, blocked, shieldHpAfter, shieldBroken, isRaygust, mode, fwd };
+  }
+
+  /**
+   * オンラインPvP用：シールド軽減・貫通・破壊を計算してサーバー報告用データを返す（HP自体は変更しない）
+   */
+  evaluateIncomingDamage(rawDamage, attacker, hitFromPos, extraPierce = 0, shieldDamageBonus = 1.0) {
+    if (!this.alive) {
+      return { applied: 0, blocked: false, shieldHpAfter: this.shieldHp, shieldBroken: false };
+    }
+    const defRes = this._computeFrontalShieldDefense(rawDamage, attacker, hitFromPos, extraPierce, shieldDamageBonus);
+    const applied = Math.max(0, Math.round(defRes.damage));
+    return {
+      applied,
+      blocked: defRes.blocked,
+      shieldHpAfter: defRes.shieldHpAfter,
+      shieldBroken: defRes.shieldBroken,
+    };
   }
 
   /**
@@ -910,61 +931,41 @@ export class Fighter {
   applyDamage(rawDamage, attacker, hitFromPos, effects, events, extraPierce = 0, shieldDamageBonus = 1.0) {
     if (!this.alive) return { applied: 0, blocked: false, bailedOut: false };
 
-    let damage = rawDamage;
-    let blocked = false;
+    const defRes = this._computeFrontalShieldDefense(rawDamage, attacker, hitFromPos, extraPierce, shieldDamageBonus);
+    const damage = defRes.damage;
+    const blocked = defRes.blocked;
 
-    // シールド正面防御判定
-    if (this.shieldActive && this.shieldHp > 0 && hitFromPos) {
-      const toAttack = new THREE.Vector3().subVectors(hitFromPos, this.position);
-      toAttack.y = 0;
-      if (toAttack.lengthSq() > 0.001) {
-        toAttack.normalize();
-        const fwd = this.getForwardVector();
-        const dot = fwd.dot(toAttack);
-        const isRaygust = this.shieldSource === 'raygust';
-        const mode = isRaygust ? this.getRaygustMode(this.shieldHand) : this.getShieldMode(this.shieldHand);
-        let blockAngle = mode.blockAngleDeg || 155;
-        if (this.isShieldCompact()) blockAngle = Math.min(blockAngle, 108);
-        const dmgMult = mode.damageMult || 0.45;
-        const minDot = Math.cos(((blockAngle * 0.5) * Math.PI) / 180);
+    if (blocked) {
+      this.shieldHp = defRes.shieldHpAfter;
+      if (effects && defRes.fwd) {
+        effects.spawnShieldBlock(
+          this.getCenterPosition().addScaledVector(defRes.fwd, 0.95),
+          defRes.isRaygust ? 0x38bdf8 : defRes.mode.id === 'focused' ? 0x10ff70 : 0x22ff88,
+          hitFromPos
+        );
+      }
+      this.model.triggerShieldPulse();
 
-        if (dot >= minDot) {
-          blocked = true;
-          const pierce = Math.min(0.85, (attacker ? attacker.derived.shieldPierce : 0.1) + extraPierce);
-          const shieldAbsorb = damage * dmgMult * (1 + extraPierce * 0.9) * shieldDamageBonus;
-          this.shieldHp = Math.max(0, this.shieldHp - shieldAbsorb);
-
-          // レイガスト（シールドモード）と集中シールドは貫通ダメージを極限までカット
-          const leakFactor = isRaygust ? pierce * 0.12 : mode.id === 'focused' ? pierce * 0.12 : pierce * 0.48;
-          damage = this.shieldHp > 0 ? damage * leakFactor : damage * 0.65;
-
-          if (effects) {
-            effects.spawnShieldBlock(
-              this.getCenterPosition().addScaledVector(fwd, 0.95),
-              isRaygust ? 0x38bdf8 : mode.id === 'focused' ? 0x10ff70 : 0x22ff88,
-              hitFromPos
-            );
-          }
-          this.model.triggerShieldPulse();
-
-          if (this.shieldHp <= 0) {
-            this.shieldActive = false;
-            this.shieldBrokenTimer = getTriggerDef('shield').breakCooldown || 3.5;
-            if (events) {
-              events.emit('sfx', { type: 'shieldBreak' });
-              events.emit('feed', { text: `${this.name} のシールドが破壊された！（再展開3.5秒不可）`, type: 'warn' });
-            }
-          }
+      if (defRes.shieldBroken) {
+        this.shieldActive = false;
+        this.shieldBrokenTimer = getTriggerDef('shield').breakCooldown || 3.5;
+        if (events) {
+          events.emit('sfx', { type: 'shieldBreak' });
+          events.emit('feed', { text: `${this.name} のシールドが破壊された！（再展開3.5秒不可）`, type: 'warn' });
         }
       }
     }
 
     const rawApplied = Math.max(0, Math.round(damage));
-    const applied = Math.min(Math.round(this.trion), rawApplied);
-    this.trion = Math.max(0, Math.round(this.trion) - applied);
-    this.damageTaken += applied;
-    if (attacker && attacker !== this) {
-      attacker.damageDealt += applied;
+    const applied = this.isInvincible ? 0 : Math.min(Math.round(this.trion), rawApplied);
+    if (!this.isInvincible) {
+      this.trion = Math.max(0, Math.round(this.trion) - applied);
+      this.damageTaken += applied;
+      if (attacker && attacker !== this) {
+        attacker.damageDealt += applied;
+      }
+    } else {
+      this.trion = this.maxTrion;
     }
     if (applied > 0) {
       this.model.triggerHitFlash();
@@ -984,24 +985,59 @@ export class Fighter {
 
     let bailedOut = false;
     if (this.trion <= 0 && this.alive) {
-      this.alive = false;
-      this.bailedOut = true;
-      this.shieldActive = false;
-      this.bagwormActive = false;
-      this.model.root.visible = false;
-      bailedOut = true;
+      if (this.isTrainingDummy) {
+        // トレーニングダミーはベイルアウトせず、2秒後にその場で全回復復活する
+        this.alive = false;
+        this.bailedOut = false;
+        this.dummyReviveTimer = 2.0;
+        this.shieldActive = false;
+        this.bagwormActive = false;
+        this.model.triggerHitFlash();
+        if (effects) {
+          effects.spawnHitSpark(this.getCenterPosition(), 0x38d9ff, 14);
+        }
+        if (events) {
+          events.emit('sfx', { type: 'shieldBreak' });
+          events.emit('feed', { text: `${this.name} 撃破判定（2秒後に全回復復活）`, type: 'info' });
+        }
+      } else {
+        this.alive = false;
+        this.bailedOut = true;
+        this.shieldActive = false;
+        this.bagwormActive = false;
+        this.model.root.visible = false;
+        bailedOut = true;
 
-      if (attacker && attacker !== this) {
-        attacker.kills += 1;
-      }
-      if (effects) {
-        effects.spawnBailOut(this.position.clone(), this.team);
-      }
-      if (events) {
-        events.emit('bailout', { victim: this, attacker });
+        if (attacker && attacker !== this) {
+          attacker.kills += 1;
+        }
+        if (effects) {
+          effects.spawnBailOut(this.position.clone(), this.team);
+        }
+        if (events) {
+          events.emit('bailout', { victim: this, attacker });
+        }
       }
     }
 
-    return { applied, blocked, bailedOut };
+    return { applied, rawApplied, blocked, bailedOut };
+  }
+
+  /**
+   * トレーニングダミーのその場全回復復活処理。
+   */
+  reviveTrainingDummy(effects = null) {
+    this.alive = true;
+    this.bailedOut = false;
+    this.dummyReviveTimer = 0;
+    this.trion = this.maxTrion;
+    this.energy = this.maxEnergy;
+    this.shieldHp = this.shieldMaxHp;
+    this.shieldBrokenTimer = 0;
+    this.clearLeadWeights(effects);
+    this.model.root.visible = true;
+    if (effects) {
+      effects.spawnHitSpark(this.getCenterPosition(), 0x34f5a8, 10);
+    }
   }
 }

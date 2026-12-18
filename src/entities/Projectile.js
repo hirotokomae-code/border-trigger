@@ -228,7 +228,7 @@ export class Projectile {
         } else {
           const res = hitFighter.applyLeadHit(this.leadStacks, this.owner, effects, events);
           if (this.owner.isPlayer && events) {
-            events.emit('playerHit', { target: hitFighter, damage: res.applied, blocked: false, position: impactPos });
+            events.emit('playerHit', { target: hitFighter, damage: res.applied, rawDamage: res.rawApplied ?? res.applied, blocked: false, position: impactPos });
           }
         }
       } else if (this.pvpCallbacks) {
@@ -246,7 +246,7 @@ export class Projectile {
         const res = hitFighter.applyDamage(this.damage, this.owner, prevPos, effects, events);
         effects.spawnHitSpark(impactPos, res.blocked ? 0x22ff88 : this.color, res.blocked ? 5 : 8);
         if (this.owner.isPlayer && events) {
-          events.emit('playerHit', { target: hitFighter, damage: res.applied, blocked: res.blocked, position: impactPos });
+          events.emit('playerHit', { target: hitFighter, damage: res.applied, rawDamage: res.rawApplied ?? res.applied, blocked: res.blocked, position: impactPos });
         }
       }
       this.alive = false;
@@ -255,13 +255,26 @@ export class Projectile {
 
     if (wallHit) {
       if (this.explosive) {
-        this._detonate(wallHit.point, physics, fighters, scene, effects, events);
+        this._detonate(wallHit.point, physics, fighters, scene, effects, events, wallHit);
+      } else if (this.isLeadBullet) {
+        // レッドバレットは障害物を破壊せず、障害物に命中時は黒い鉛の重りを貼り付け、地面・外周壁では消滅する
+        const hitObstacle = Boolean(wallHit.solid && !wallHit.solid.isFloor && !wallHit.solid.isBoundary);
+        if (hitObstacle && effects.spawnLeadObstacleWeight) {
+          effects.spawnLeadObstacleWeight(wallHit.point, wallHit.normal, wallHit.solid);
+        } else if (effects.spawnLeadImpact) {
+          effects.spawnLeadImpact(wallHit.point);
+        }
       } else {
         effects.spawnHitSpark(wallHit.point, this.color, 4);
         if (!this.isVisualOnly && wallHit.solid && wallHit.solid.destructibleHp) {
-          const wallDmg = this.isLeadBullet ? 1.5 : this.damage * this.wallDamageMult;
+          const wallDmg = this.damage * this.wallDamageMult;
           const collapsed = physics.damageSolid(wallHit.solid, wallDmg, scene, effects, wallHit.point);
-          if (collapsed && events) events.emit('sfx', { type: 'shieldBreak' });
+          if (events) {
+            if (this.owner && this.owner.isPlayer) {
+              events.emit('obstacleHit', { damage: Math.round(wallDmg), collapsed });
+            }
+            if (collapsed) events.emit('sfx', { type: 'shieldBreak' });
+          }
           if (this.pvpCallbacks) {
             const idx = physics.solids.indexOf(wallHit.solid);
             if (idx >= 0) this.pvpCallbacks.onWallDamage(idx, wallDmg, wallHit.solid);
@@ -291,28 +304,44 @@ export class Projectile {
   }
 
   /**
-   * メテオラの着弾範囲爆発（敵へ距離減衰AoEダメージ＋周囲の破壊可能壁を一掃）
+   * メテオラの着弾範囲爆発（敵へ距離減衰AoEダメージ＋周囲の破壊可能壁を一掃。鉛弾時は障害物ダメージ0＋重り付着）
    */
-  _detonate(center, physics, fighters, scene, effects, events) {
-    effects.spawnExplosion(center, this.blastRadius);
+  _detonate(center, physics, fighters, scene, effects, events, wallHit = null) {
+    if (this.isLeadBullet) {
+      const hitObstacle = Boolean(wallHit && wallHit.solid && !wallHit.solid.isFloor && !wallHit.solid.isBoundary);
+      if (hitObstacle && effects.spawnLeadObstacleWeight) {
+        effects.spawnLeadObstacleWeight(wallHit.point, wallHit.normal, wallHit.solid);
+      } else if (effects.spawnLeadImpact) {
+        effects.spawnLeadImpact(center);
+      }
+    } else {
+      effects.spawnExplosion(center, this.blastRadius);
+    }
     if (events) events.emit('sfx', { type: 'explosion' });
     if (this.isVisualOnly) return;
 
-    // 範囲内の全障害物へ爆発ダメージ（レッドバレット連動時は極小）
-    for (let sIdx = 0; sIdx < physics.solids.length; sIdx++) {
-      const solid = physics.solids[sIdx];
-      if (solid.destroyed || !solid.destructibleHp) continue;
-      const sx = Math.max(solid.minX, Math.min(center.x, solid.maxX));
-      const sy = Math.max(solid.minY, Math.min(center.y, solid.maxY));
-      const sz = Math.max(solid.minZ, Math.min(center.z, solid.maxZ));
-      const dist = Math.hypot(center.x - sx, center.y - sy, center.z - sz);
-      if (dist <= this.blastRadius) {
-        const falloff = 1 - (dist / Math.max(0.1, this.blastRadius)) * 0.4;
-        const wallDmg = this.isLeadBullet ? 2 : this.damage * this.wallDamageMult * falloff;
-        const collapsed = physics.damageSolid(solid, wallDmg, scene, effects, new THREE.Vector3(sx, sy, sz));
-        if (collapsed && events) events.emit('sfx', { type: 'shieldBreak' });
-        if (this.pvpCallbacks) {
-          this.pvpCallbacks.onWallDamage(sIdx, wallDmg, solid);
+    // 範囲内の全障害物へ爆発ダメージ（レッドバレット連動時は障害物ダメージ0・破壊しない）
+    if (!this.isLeadBullet) {
+      for (let sIdx = 0; sIdx < physics.solids.length; sIdx++) {
+        const solid = physics.solids[sIdx];
+        if (solid.destroyed || !solid.destructibleHp) continue;
+        const sx = Math.max(solid.minX, Math.min(center.x, solid.maxX));
+        const sy = Math.max(solid.minY, Math.min(center.y, solid.maxY));
+        const sz = Math.max(solid.minZ, Math.min(center.z, solid.maxZ));
+        const dist = Math.hypot(center.x - sx, center.y - sy, center.z - sz);
+        if (dist <= this.blastRadius) {
+          const falloff = 1 - (dist / Math.max(0.1, this.blastRadius)) * 0.4;
+          const wallDmg = this.damage * this.wallDamageMult * falloff;
+          const collapsed = physics.damageSolid(solid, wallDmg, scene, effects, new THREE.Vector3(sx, sy, sz));
+          if (events) {
+            if (this.owner && this.owner.isPlayer) {
+              events.emit('obstacleHit', { damage: Math.round(wallDmg), collapsed });
+            }
+            if (collapsed) events.emit('sfx', { type: 'shieldBreak' });
+          }
+          if (this.pvpCallbacks) {
+            this.pvpCallbacks.onWallDamage(sIdx, wallDmg, solid);
+          }
         }
       }
     }
@@ -335,7 +364,7 @@ export class Projectile {
         } else {
           const res = f.applyLeadHit(this.leadStacks, this.owner, effects, events);
           if (this.owner.isPlayer && events) {
-            events.emit('playerHit', { target: f, damage: res.applied, blocked: false, position: f.getCenterPosition() });
+            events.emit('playerHit', { target: f, damage: res.applied, rawDamage: res.rawApplied ?? res.applied, blocked: false, position: f.getCenterPosition() });
           }
         }
         continue;
@@ -366,7 +395,7 @@ export class Projectile {
         }
 
         if (this.owner.isPlayer && events) {
-          events.emit('playerHit', { target: f, damage: res.applied, blocked: res.blocked, position: f.getCenterPosition() });
+          events.emit('playerHit', { target: f, damage: res.applied, rawDamage: res.rawApplied ?? res.applied, blocked: res.blocked, position: f.getCenterPosition() });
         }
       }
     }
