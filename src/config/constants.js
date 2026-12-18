@@ -41,6 +41,11 @@ export const DEFAULT_LOADOUT = {
   sub:  ['shield', 'senku', 'grasshopper', 'bagworm'],
 };
 
+export const DEFAULT_CPU_LOADOUT = {
+  main: ['kogetsu', 'asteroid', 'meteora', 'shield'],
+  sub:  ['senku', 'hound', 'grasshopper', 'bagworm'],
+};
+
 /**
  * 個性豊かなおすすめトリガー編成プリセット（トリガー8枠＋20ptステータス連動）。
  */
@@ -242,6 +247,13 @@ export const GAME_MODES = [
     squadCount: 4,
     isRankWar: true,
   },
+  {
+    id: 'training',
+    name: 'TRAINING（トレーニング）',
+    desc: '無制限・無敵・ダミー4行動・DPS＆距離計測・その場で編成変更',
+    teamSize: 1,
+    isTraining: true,
+  },
 ];
 
 export const AI_DIFFICULTIES = [
@@ -290,6 +302,7 @@ export const CPU_PRESETS = [
   { id: 'shooter',    name: 'シューター特化', desc: 'アステロイド・ハウンド・バイパー' },
   { id: 'sniper',     name: 'スナイパー型',   desc: 'アイビス・イーグレット遠距離狙撃' },
   { id: 'raygust',    name: 'レイガスト突撃', desc: '物理盾＋スラスター高速突進' },
+  { id: 'custom',     name: 'カスタム編成',   desc: '全19種トリガーからMAIN4+SUB4を自由設定' },
 ];
 
 export function getCpuPresetDef(id) {
@@ -308,6 +321,73 @@ export const PHYSICS = {
   TRION_LEAK_THRESHOLD: 0.30,
   TRION_LEAK_SPEED_MULT: 0.84,
   RADAR_RANGE: 95,
+};
+
+/**
+ * 戦闘・移動補正・シールド・鉛弾・ワイヤーの調整用定数（マジックナンバー集約）。
+ */
+export const COMBAT_CONFIG = {
+  SHIELD_MOVE_SPEED_MULT: 0.82,
+  SHIELD_COMPACT_DURATION: 0.55,
+  SHIELD_COMPACT_MAX_ANGLE_DEG: 108,
+  SHIELD_MAX_PIERCE: 0.85,
+  SHIELD_LEAK_RAYGUST: 0.12,
+  SHIELD_LEAK_FOCUSED: 0.12,
+  SHIELD_LEAK_WIDE: 0.48,
+  SHIELD_BROKEN_FALLBACK_MULT: 0.65,
+  ENERGY_REGEN_DELAY: 0.65,
+  SCOPED_SPEED_LIGHTNING: 0.78,
+  SCOPED_SPEED_DEFAULT: 0.58,
+  WIRE_ALLY_SPEED_MULT: 1.15,
+  WIRE_ENEMY_SPEED_MULT: 0.60,
+  LEAD_STACK_PENALTIES: {
+    1: { speedMult: 0.58, jumpMult: 0.55 },
+    2: { speedMult: 0.44, jumpMult: 0.42 },
+    3: { speedMult: 0.08, jumpMult: 0 },
+  },
+};
+
+/**
+ * TPSカメラ・一人称スコープ視点・エイムアシストの調整用定数。
+ */
+export const CAMERA_CONFIG = {
+  BASE_FOV: 64,
+  BOOST_FOV: 71,
+  FAR_PLANE: 340,
+  SCOPE_EYE_HEIGHT: 1.56,
+  SCOPE_LOOK_DIST: 60,
+  CLOSE_ENEMY_START_DIST: 7.2,
+  CLOSE_ENEMY_RANGE: 5.0,
+  PIVOT_Y_BASE: 1.68,
+  PIVOT_Y_CLOSE_ADD: 0.36,
+  SHOULDER_OFFSET_BASE: 0.76,
+  SHOULDER_OFFSET_CLOSE_ADD: 0.24,
+  IDEAL_DIST_BASE: 4.75,
+  IDEAL_DIST_CLOSE_ADD: 1.45,
+  MIN_WALL_DIST: 0.65,
+  WALL_PUSH_MARGIN: 0.25,
+  SELF_FADE_CAM_DIST: 3.4,
+  SELF_FADE_ENEMY_DIST: 5.8,
+  AIM_RAY_DIST: 90,
+  ASSIST_SNIPER_ANGLE_DEG: 2.6,
+  ASSIST_NORMAL_ANGLE_DEG: 8.5,
+  ASSIST_SNIPER_MAX_DIST: 105,
+  ASSIST_NORMAL_MAX_DIST: 62,
+  ASSIST_SNIPER_PULL: 0.36,
+  ASSIST_NORMAL_PULL: 0.78,
+  ASSIST_SNIPER_LEAD_TIME: 0.03,
+  ASSIST_NORMAL_LEAD_TIME: 0.08,
+};
+
+/**
+ * オンラインPvP同期の送信頻度・補間定数。
+ */
+export const NET_CONFIG = {
+  PLAYER_STATE_INTERVAL: 0.04, // 25Hz
+  AI_STATE_INTERVAL: 0.05,     // 20Hz
+  EXTRAPOLATION_MAX_SEC: 0.12,
+  EXTRAPOLATION_FACTOR: 0.65,
+  SNAP_TELEPORT_DIST: 10,
 };
 
 export const TEAMS = {
