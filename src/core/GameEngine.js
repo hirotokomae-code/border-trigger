@@ -4,14 +4,21 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { GAME_MODES, TEAMS, SQUAD_META, getDifficultyDef, getWeatherDef } from '../config/constants.js';
+import { GAME_MODES, TEAMS, SQUAD_META, CAMERA_CONFIG, NET_CONFIG, getDifficultyDef, getWeatherDef } from '../config/constants.js';
 import { getMapDef } from '../config/maps.js';
 import { PhysicsWorld } from './PhysicsWorld.js';
+import { CameraController } from './CameraController.js';
 import { MapBuilder } from '../world/MapBuilder.js';
 import { EffectsManager } from '../world/EffectsManager.js';
 import { Fighter } from '../entities/Fighter.js';
 import { TriggerSystem } from '../combat/TriggerSystem.js';
-import { AIController, AI_ARCHETYPES } from '../ai/AIController.js';
+import { AIController, AI_ARCHETYPES, inferAiRoleFromLoadout, getAiStatsForRole } from '../ai/AIController.js';
+import {
+  TrainingDummyController,
+  TRAINING_DUMMY_LOADOUT,
+  TRAINING_DUMMY_STATS,
+  TRAINING_DUMMY_MODES,
+} from '../ai/TrainingDummyController.js';
 import { SoundManager } from '../audio/SoundManager.js';
 
 /**
@@ -26,7 +33,7 @@ export class GameEngine {
     this.onMatchFinished = onMatchFinished;
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.1, 340);
+    this.camera = new THREE.PerspectiveCamera(CAMERA_CONFIG.BASE_FOV, window.innerWidth / window.innerHeight, 0.1, CAMERA_CONFIG.FAR_PLANE);
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: false,
@@ -63,6 +70,7 @@ export class GameEngine {
     this.setGraphicsQuality(this._loadSavedQuality());
 
     this.physics = new PhysicsWorld();
+    this.cameraCtrl = new CameraController(this.camera, this.physics);
     this.effects = new EffectsManager(this.scene);
     this.triggers = new TriggerSystem(this.scene, this.physics, this.effects, this.events);
     this.sound = new SoundManager();
@@ -79,9 +87,15 @@ export class GameEngine {
     this.matchVictory = false;
     this.menuOrbitAngle = 0;
 
-    // オンラインPvP & B級ランク戦状態
+    // オンラインPvP & B級ランク戦 & トレーニングモード状態
     this.isPvP = false;
     this.isRankWar = false;
+    this.isTraining = false;
+    this.trainingInfiniteTrion = true;
+    this.trainingDummyMode = 'stand';
+    this.trainingDummies = [];
+    this.trainingMapDef = null;
+    this._trainingDistAccum = 0;
     this.weatherId = 'clear';
     this.squadTeams = [TEAMS.ALLY, TEAMS.ENEMY];
     this.squadPoints = {};
@@ -96,12 +110,6 @@ export class GameEngine {
     this.mouseSensitivity = 0.0023;
     this.aimAssistEnabled = true;
     this.aimAssistActive = false;
-    this._closeCamFactor = 0;
-    this._selfOpacity = 1.0;
-    this._cameraShake = 0;
-    this._camSmoothPos = new THREE.Vector3();
-    this._camSmoothLook = new THREE.Vector3();
-    this._camSmoothReady = false;
     this._fpsFrames = 0;
     this._fpsAccum = 0;
     this._currentFps = 60;
@@ -176,7 +184,7 @@ export class GameEngine {
   }
 
   addCameraShake(amount) {
-    this._cameraShake = Math.min(0.42, Math.max(this._cameraShake, amount));
+    this.cameraCtrl.addShake(amount);
   }
 
   _initPostProcessing() {
@@ -432,7 +440,7 @@ export class GameEngine {
     this.triggers.clear();
     this.triggers.pvpCallbacks = null;
     this.effects.clear();
-    this._camSmoothReady = false;
+    this.cameraCtrl.reset();
     for (const f of this.fighters) {
       this.scene.remove(f.model.root);
     }
@@ -441,6 +449,10 @@ export class GameEngine {
     this.player = null;
     this.isPvP = false;
     this.isRankWar = false;
+    this.isTraining = false;
+    this.trainingDummies = [];
+    this.trainingMapDef = null;
+    this._trainingDistAccum = 0;
     this.weatherId = 'clear';
     this.squadTeams = [TEAMS.ALLY, TEAMS.ENEMY];
     this.squadPoints = {};
@@ -474,9 +486,11 @@ export class GameEngine {
     const weatherId = config.weatherId || 'clear';
     this.weatherId = weatherId;
     this.isRankWar = Boolean(modeDef.isRankWar);
+    this.isTraining = Boolean(modeDef.isTraining);
+    this.trainingMapDef = mapDef;
     this.mapGroup = MapBuilder.build(this.scene, this.physics, mapDef, weatherId);
 
-    // プレイヤー生成（部隊A / 自部隊）
+    // プレイヤー生成（部隊A / 自部隊・トレーニング時は無敵）
     const playerSpawn = mapDef.spawns.ally[0];
     this.player = new Fighter({
       id: 'player',
@@ -484,6 +498,7 @@ export class GameEngine {
       team: TEAMS.ALLY,
       netTeam: 'A',
       isPlayer: true,
+      isInvincible: this.isTraining,
       appearanceIndex: 0,
       stats: config.stats,
       loadout: config.loadout,
@@ -492,7 +507,49 @@ export class GameEngine {
     this.fighters.push(this.player);
     this.scene.add(this.player.model.root);
 
-    if (this.isRankWar) {
+    if (this.isTraining) {
+      // トレーニングモード：前方に練習用ダミー2体（近中距離 / 中遠距離）を配置
+      this.squadTeams = [TEAMS.ALLY, TEAMS.ENEMY];
+      this.squadPoints = { [TEAMS.ALLY]: 0, [TEAMS.ENEMY]: 0 };
+      const dummySpecs = [
+        {
+          id: 'dummy_1',
+          name: 'DUMMY-01 [近中距離]',
+          x: playerSpawn.x - 4.8,
+          z: playerSpawn.z - 12.5,
+          phase: 0,
+        },
+        {
+          id: 'dummy_2',
+          name: 'DUMMY-02 [中遠距離]',
+          x: playerSpawn.x + 5.8,
+          z: playerSpawn.z - 26.5,
+          phase: Math.PI * 0.65,
+        },
+      ];
+      for (let i = 0; i < dummySpecs.length; i++) {
+        const sp = dummySpecs[i];
+        const clearPos = this._findClearTrainingPos(sp.x, sp.z);
+        const dummy = new Fighter({
+          id: sp.id,
+          name: sp.name,
+          team: TEAMS.ENEMY,
+          netTeam: 'B',
+          isPlayer: false,
+          isAI: true,
+          isTrainingDummy: true,
+          appearanceIndex: i + 1,
+          stats: TRAINING_DUMMY_STATS,
+          loadout: TRAINING_DUMMY_LOADOUT,
+          spawn: { x: clearPos.x, y: 0, z: clearPos.z, yaw: Math.PI },
+        });
+        this.fighters.push(dummy);
+        this.scene.add(dummy.model.root);
+        const ctrl = new TrainingDummyController(dummy, new THREE.Vector3(clearPos.x, 0, clearPos.z), Math.PI, sp.phase);
+        ctrl.setMode(this.trainingDummyMode);
+        this.trainingDummies.push(ctrl);
+      }
+    } else if (this.isRankWar) {
       // B級ランク戦（3部隊 or 4部隊バトルロイヤル・撃破+1pt＆最終生存+2pt）
       const squadCount = modeDef.squadCount || 3;
       this.squadTeams =
@@ -503,15 +560,25 @@ export class GameEngine {
       for (const st of this.squadTeams) this.squadPoints[st] = 0;
 
       const cpuPreset = config.cpuPresetId || 'random';
+      const isCustomCpu = cpuPreset === 'custom' && config.cpuLoadout;
+      const customRole = isCustomCpu ? inferAiRoleFromLoadout(config.cpuLoadout) : 'allrounder';
+      const customArch = isCustomCpu
+        ? {
+            role: customRole,
+            stats: getAiStatsForRole(customRole),
+            loadout: { main: [...config.cpuLoadout.main], sub: [...config.cpuLoadout.sub] },
+          }
+        : null;
       const rolePool = ['attacker', 'shooter', 'allrounder', 'sniper', 'raygust'];
       const pickCpuRole = (fallbackRole) => {
+        if (isCustomCpu) return 'custom';
         if (cpuPreset !== 'random' && AI_ARCHETYPES[cpuPreset]) return cpuPreset;
         if (cpuPreset === 'random') {
           return rolePool[Math.floor(Math.random() * rolePool.length)];
         }
         return fallbackRole;
       };
-      const roleShortName = { attacker: '近接', shooter: '射手', allrounder: '万能', sniper: '狙撃', raygust: '突撃' };
+      const roleShortName = { attacker: '近接', shooter: '射手', allrounder: '万能', sniper: '狙撃', raygust: '突撃', custom: 'カスタム' };
       const rB = pickCpuRole('attacker');
       const rC = pickCpuRole('shooter');
       const rD = pickCpuRole('allrounder');
@@ -523,7 +590,7 @@ export class GameEngine {
       ];
       for (let i = 0; i < squadCount - 1; i++) {
         const spec = rivalSpecs[i];
-        const arch = AI_ARCHETYPES[spec.role];
+        const arch = spec.role === 'custom' && customArch ? customArch : AI_ARCHETYPES[spec.role];
         const rival = new Fighter({
           id: `rival_${spec.netTeam}`,
           name: spec.name,
@@ -566,11 +633,22 @@ export class GameEngine {
         this.aiControllers.push(new AIController(ally, arch.role, allyDiffDef));
       }
 
-      // 敵AI（選択したCPU装備プリセットを反映：ランダム時は毎回多様な戦型を配置）
+      // 敵AI（選択したCPU装備プリセット・またはカスタム全19種編成を反映）
       const cpuPreset = config.cpuPresetId || 'random';
+      const isCustomCpu = cpuPreset === 'custom' && config.cpuLoadout;
+      const customRole = isCustomCpu ? inferAiRoleFromLoadout(config.cpuLoadout) : 'allrounder';
+      const customArch = isCustomCpu
+        ? {
+            role: customRole,
+            stats: getAiStatsForRole(customRole),
+            loadout: { main: [...config.cpuLoadout.main], sub: [...config.cpuLoadout.sub] },
+          }
+        : null;
       const rolePool = ['attacker', 'shooter', 'allrounder', 'sniper', 'raygust'];
       let enemyOrder;
-      if (cpuPreset !== 'random' && AI_ARCHETYPES[cpuPreset]) {
+      if (isCustomCpu) {
+        enemyOrder = Array(modeDef.teamSize).fill('custom');
+      } else if (cpuPreset !== 'random' && AI_ARCHETYPES[cpuPreset]) {
         enemyOrder = Array(modeDef.teamSize).fill(cpuPreset);
       } else if (modeDef.teamSize === 1) {
         enemyOrder = [rolePool[Math.floor(Math.random() * rolePool.length)]];
@@ -583,6 +661,7 @@ export class GameEngine {
         allrounder: '万能',
         sniper: '狙撃',
         raygust: '突撃',
+        custom: 'カスタム',
       };
       const enemyNames = enemyOrder.map((r, idx) =>
         modeDef.teamSize === 1
@@ -591,7 +670,7 @@ export class GameEngine {
       );
 
       for (let i = 0; i < modeDef.teamSize; i++) {
-        const arch = AI_ARCHETYPES[enemyOrder[i]];
+        const arch = enemyOrder[i] === 'custom' && customArch ? customArch : AI_ARCHETYPES[enemyOrder[i]];
         const enemy = new Fighter({
           id: `enemy_${i}`,
           name: enemyNames[i],
@@ -673,7 +752,7 @@ export class GameEngine {
     this.squadTeams = netTeams.map((t) => netToVisualTeam[t]);
 
     const amHost = this.isPvPHost();
-    const aiDiff = getDifficultyDef('normal');
+    const aiDiff = getDifficultyDef(matchPayload.cpuDifficulty || 'normal');
 
     for (const entry of matchPayload.fighters) {
       const isMe = entry.id === net.clientId;
@@ -710,7 +789,10 @@ export class GameEngine {
       this.scene.add(fighter.model.root);
       if (isMe) this.player = fighter;
       if (isLocalAI) {
-        this.aiControllers.push(new AIController(fighter, entry.role || 'allrounder', aiDiff));
+        const aiRole = !entry.role || entry.role === 'custom'
+          ? inferAiRoleFromLoadout(entry.loadout)
+          : entry.role;
+        this.aiControllers.push(new AIController(fighter, aiRole, aiDiff));
       }
     }
 
@@ -772,7 +854,119 @@ export class GameEngine {
     this.input.enabled = false;
     this.input.exitPointerLock();
     this.hud.hide();
+    if (this.events) this.events.emit('training:ended');
     this._loadPreviewMap('cyber_arena');
+  }
+
+  /**
+   * 障害物と重ならない安全なトレーニングダミー配置座標を探す。
+   */
+  _findClearTrainingPos(x, z) {
+    const half = Math.max(10, this.physics.halfSize - 3.5);
+    const clampX = Math.max(-half, Math.min(half, x));
+    const clampZ = Math.max(-half, Math.min(half, z));
+    const isBlocked = (px, pz) => {
+      for (const s of this.physics.solids) {
+        if (!s || s.destroyed || s.isFloor) continue;
+        if (s.minY > 2.2) continue;
+        if (px >= s.minX - 1.1 && px <= s.maxX + 1.1 && pz >= s.minZ - 1.1 && pz <= s.maxZ + 1.1) {
+          return true;
+        }
+      }
+      return false;
+    };
+    if (!isBlocked(clampX, clampZ)) return { x: clampX, z: clampZ };
+    const offsets = [
+      [2.5, 0], [-2.5, 0], [0, 3.0], [0, -3.0],
+      [4.5, 2.0], [-4.5, 2.0], [4.5, -2.0], [-4.5, -2.0], [0, 6.0],
+    ];
+    for (const [ox, oz] of offsets) {
+      const tx = Math.max(-half, Math.min(half, clampX + ox));
+      const tz = Math.max(-half, Math.min(half, clampZ + oz));
+      if (!isBlocked(tx, tz)) return { x: tx, z: tz };
+    }
+    return { x: clampX, z: clampZ };
+  }
+
+  setTrainingInfiniteTrion(enabled) {
+    this.trainingInfiniteTrion = Boolean(enabled);
+    if (this.isTraining && this.player && this.trainingInfiniteTrion) {
+      this.player.energy = this.player.maxEnergy;
+      this.player.grasshopperCharges = this.player.grasshopperMaxCharges;
+      this.player.shieldHp = this.player.shieldMaxHp;
+      this.player.shieldBrokenTimer = 0;
+    }
+    if (this.events) {
+      this.events.emit('banner', {
+        text: `トレーニング：トリオン無限 ${this.trainingInfiniteTrion ? 'ON' : 'OFF'}`,
+      });
+    }
+  }
+
+  setTrainingDummyMode(mode) {
+    const def = TRAINING_DUMMY_MODES.find((m) => m.id === mode) || TRAINING_DUMMY_MODES[0];
+    this.trainingDummyMode = def.id;
+    for (const ctrl of this.trainingDummies) {
+      ctrl.setMode(def.id);
+    }
+    if (this.events) {
+      this.events.emit('banner', { text: `ダミー行動変更：${def.label}（${def.desc}）` });
+    }
+  }
+
+  resetTrainingArena() {
+    if (!this.isTraining || !this.trainingMapDef) return;
+    this.triggers.clear();
+    this.effects.clear();
+    if (this.mapGroup) {
+      this.scene.remove(this.mapGroup);
+      this.mapGroup = null;
+    }
+    this.mapGroup = MapBuilder.build(this.scene, this.physics, this.trainingMapDef, this.weatherId);
+    this.renderer.shadowMap.needsUpdate = true;
+
+    for (const ctrl of this.trainingDummies) {
+      ctrl.resetToAnchor(this.effects);
+    }
+    if (this.player) {
+      this.player.trion = this.player.maxTrion;
+      this.player.energy = this.player.maxEnergy;
+      this.player.shieldHp = this.player.shieldMaxHp;
+      this.player.shieldBrokenTimer = 0;
+      this.player.grasshopperCharges = this.player.grasshopperMaxCharges;
+      this.player.cooldowns.main = 0;
+      this.player.cooldowns.sub = 0;
+      this.player.clearLeadWeights(this.effects);
+    }
+    if (this.events) {
+      this.events.emit('banner', { text: '↺ 障害物・ダミー・計測値をすべてリセットしました！' });
+    }
+  }
+
+  /**
+   * トレーニング中、試合を終了せずにプレイヤーのMAIN/SUBトリガー編成をその場で即時付け替える。
+   */
+  updateTrainingPlayerLoadout(nextLoadout) {
+    if (!this.isTraining || !this.player || !nextLoadout) return;
+    this.player.loadout.main = [...nextLoadout.main];
+    this.player.loadout.sub = [...nextLoadout.sub];
+    this.player.charging.main = false;
+    this.player.charging.sub = false;
+    this.player.chargeTime.main = 0;
+    this.player.chargeTime.sub = 0;
+    this.player.chargeProgress.main = 0;
+    this.player.chargeProgress.sub = 0;
+    this.player.cooldowns.main = 0;
+    this.player.cooldowns.sub = 0;
+    this.player.shieldActive = false;
+    this.player.chameleonActive = false;
+    this.player.bagwormActive =
+      this.player.getActiveTriggerId('main') === 'bagworm' ||
+      this.player.getActiveTriggerId('sub') === 'bagworm';
+    this.hud.refreshPalettes(this.player);
+    if (this.events) {
+      this.events.emit('banner', { text: '⚙ トリガー編成を即時反映しました！' });
+    }
   }
 
   setPaused(paused) {
@@ -888,15 +1082,27 @@ export class GameEngine {
       }
 
       // カメラを最新プレイヤー座標へ同期し、画面中央クロスヘアの照準ワールド座標を計算
-      this._updateTPSCamera(this.player, dt);
-      const aimPoint = this._computeCrosshairAimPoint();
+      this.cameraCtrl.update(this.player, this.fighters, dt);
+      const aimPoint = this.cameraCtrl.computeCrosshairAimPoint(this.player, this.fighters, this.aimAssistEnabled);
+      this.aimAssistActive = this.cameraCtrl.aimAssistActive;
 
       this.triggers.updateFighterTriggers(this.player, frameInput, dt, this.fighters, aimPoint, this.aimAssistEnabled);
+
+      // トレーニングモード：プレイヤー無敵＆トリオン無限トグル適用
+      if (this.isTraining) {
+        this.player.trion = this.player.maxTrion;
+        if (this.trainingInfiniteTrion) {
+          this.player.energy = this.player.maxEnergy;
+          this.player.grasshopperCharges = this.player.grasshopperMaxCharges;
+          this.player.shieldHp = this.player.shieldMaxHp;
+          this.player.shieldBrokenTimer = 0;
+        }
+      }
 
       // PvP時：自機の状態を25Hz（40ms間隔）で送信
       if (this.isPvP && this.net) {
         this._netStateAccum += dt;
-        if (this._netStateAccum >= 0.04) {
+        if (this._netStateAccum >= NET_CONFIG.PLAYER_STATE_INTERVAL) {
           this._netStateAccum = 0;
           this.net.sendState(this.player.serializeNetState());
         }
@@ -934,10 +1140,54 @@ export class GameEngine {
       this.triggers.updateFighterTriggers(ai.fighter, decision.trigger, dt, this.fighters, decision.aimPoint);
     }
 
+    // 2.2 トレーニングモード用ダミー更新（静止 / シールド / 移動 / バッグワーム ＋ 2秒自動復活）
+    if (this.isTraining && this.trainingDummies.length > 0) {
+      for (const ctrl of this.trainingDummies) {
+        const decision = ctrl.update(dt, this.player, this.physics, this.effects);
+        if (!ctrl.fighter.alive) continue;
+        if (decision.move.step) {
+          this.triggers.tryTriggerGrasshopperStep(ctrl.fighter, decision.move);
+        }
+        ctrl.fighter.updateMovement(
+          dt,
+          { ...decision.move, step: false },
+          this.physics,
+          this.effects
+        );
+        this.triggers.updateFighterTriggers(ctrl.fighter, decision.trigger, dt, this.fighters, decision.aimPoint);
+      }
+
+      // ターゲット距離の計測通知（約15Hzで軽量更新）
+      this._trainingDistAccum += dt;
+      if (this._trainingDistAccum >= 0.066 && this.player) {
+        this._trainingDistAccum = 0;
+        const fwd = this.player.getAimDirection();
+        const eye = this.player.getEyePosition();
+        let bestDummy = this.trainingDummies[0].fighter;
+        let bestScore = Infinity;
+        for (const ctrl of this.trainingDummies) {
+          const df = ctrl.fighter;
+          const toD = new THREE.Vector3().subVectors(df.getCenterPosition(), eye);
+          const dist = toD.length();
+          const align = dist > 0.01 ? fwd.dot(toD.clone().divideScalar(dist)) : 1;
+          const score = dist * (1.35 - Math.max(0, align) * 0.55);
+          if (score < bestScore) {
+            bestScore = score;
+            bestDummy = df;
+          }
+        }
+        if (bestDummy && this.events) {
+          const dist = this.player.position.distanceTo(bestDummy.position);
+          const shortLabel = bestDummy.name.split(' ')[0];
+          this.events.emit('training:distance', { dist, label: shortLabel });
+        }
+      }
+    }
+
     // PvPホスト時：補充AIの状態を20Hz（50ms間隔）で同期配信
     if (this.isPvP && this.net && this.isPvPHost() && this.aiControllers.length > 0) {
       this._netAiAccum += dt;
-      if (this._netAiAccum >= 0.05) {
+      if (this._netAiAccum >= NET_CONFIG.AI_STATE_INTERVAL) {
         this._netAiAccum = 0;
         const states = this.aiControllers
           .filter((ai) => ai.fighter.alive)
@@ -989,8 +1239,8 @@ export class GameEngine {
     this.hud.setAimAssistActive(this.aimAssistActive);
     this.hud.update(dt, this.elapsedSec, this.player, this.fighters, this.physics, this.camera);
 
-    // 5. 勝敗判定（オフラインCPU戦／B級ランク戦はローカル判定／オンラインPvPはサーバー確定のnet:matchOverで終了）
-    if (this.mode === 'playing' && !this.isPvP) {
+    // 5. 勝敗判定（トレーニングモードは永続プレイ／オフラインCPU戦・B級ランク戦はローカル判定／オンラインPvPはサーバー確定）
+    if (this.mode === 'playing' && !this.isPvP && !this.isTraining) {
       if (this.isRankWar) {
         const survivingSquads = this.squadTeams.filter((st) =>
           this.fighters.some((f) => f.team === st && f.alive)
@@ -1061,158 +1311,5 @@ export class GameEngine {
         }
       }
     }
-  }
-
-  /**
-   * 肩越し背面TPSカメラ（フレームレート非依存の指数ダンピング補間＋壁裏回避＋近距離引き＋スコープ倍率）
-   */
-  _updateTPSCamera(fighter, dt = 0.016) {
-    const damp = (speed) => 1 - Math.exp(-speed * dt);
-    const scoped = fighter.isScoped();
-    const speedBoost = fighter.stepTimer > 0 || (!fighter.grounded && fighter.velocity.y > 6);
-    const targetFov = scoped ? fighter.getScopeFov() : speedBoost ? 71 : 64;
-    if (Math.abs(this.camera.fov - targetFov) > 0.08) {
-      this.camera.fov += (targetFov - this.camera.fov) * damp(12);
-      this.camera.updateProjectionMatrix();
-    }
-
-    // 最寄りの生存敵との距離を計測（近距離時のカメラ引き・自キャラ半透明化に使用）
-    let nearestEnemyDist = Infinity;
-    for (const f of this.fighters) {
-      if (!f.alive || f.team === fighter.team) continue;
-      const d = fighter.position.distanceTo(f.position);
-      if (d < nearestEnemyDist) nearestEnemyDist = d;
-    }
-
-    const targetCloseFactor = scoped ? 0 : Math.max(0, Math.min(1, (7.2 - nearestEnemyDist) / 5.0));
-    this._closeCamFactor += (targetCloseFactor - this._closeCamFactor) * damp(8);
-
-    let desiredPos;
-    let desiredLook;
-    let hit = null;
-    let actualDist = 0;
-
-    if (scoped) {
-      // スコープ覗き込み時は自機モデルを完全非表示にし、一人称アイポイントから視差ゼロで精密照準
-      desiredPos = new THREE.Vector3(fighter.position.x, fighter.position.y + 1.56, fighter.position.z);
-      desiredLook = desiredPos.clone().addScaledVector(fighter.getAimDirection(), 60);
-    } else {
-      const pivotY = 1.68 + this._closeCamFactor * 0.36;
-      const shoulderOffset = 0.76 + this._closeCamFactor * 0.24;
-      const pivot = new THREE.Vector3(fighter.position.x, fighter.position.y + pivotY, fighter.position.z);
-      const right = new THREE.Vector3(Math.cos(fighter.yaw), 0, -Math.sin(fighter.yaw));
-      const shoulderTarget = pivot.clone().addScaledVector(right, shoulderOffset);
-
-      const cosP = Math.cos(fighter.pitch);
-      const sinP = Math.sin(fighter.pitch);
-      // カメラはキャラクターの背面方向 (+sin(yaw), -sin(pitch), +cos(yaw)) へ配置
-      const backDir = new THREE.Vector3(
-        Math.sin(fighter.yaw) * cosP,
-        -sinP,
-        Math.cos(fighter.yaw) * cosP
-      ).normalize();
-
-      const idealDist = 4.75 + this._closeCamFactor * 1.45;
-      hit = this.physics.raycast(shoulderTarget, backDir, idealDist);
-      actualDist = hit ? Math.max(0.65, hit.distance - 0.25) : idealDist;
-
-      desiredPos = shoulderTarget.clone().addScaledVector(backDir, actualDist);
-      desiredPos.y = Math.max(0.45, desiredPos.y);
-      desiredLook = shoulderTarget.clone().addScaledVector(fighter.getAimDirection(), 42);
-    }
-
-    // 指数ダンピングによる滑らか追従（試合開始直後・スコープ切替直後・壁衝突時は即追従してめり込み防止）
-    if (!this._camSmoothReady || scoped || desiredPos.distanceToSquared(this._camSmoothPos) > 36) {
-      this._camSmoothPos.copy(desiredPos);
-      this._camSmoothLook.copy(desiredLook);
-      this._camSmoothReady = true;
-    } else {
-      const posSpeed = hit ? 38 : 22;
-      this._camSmoothPos.lerp(desiredPos, damp(posSpeed));
-      this._camSmoothLook.lerp(desiredLook, damp(28));
-    }
-
-    this.camera.position.copy(this._camSmoothPos);
-
-    // 爆発・狙撃・被弾時の軽快なタクティカルカメラシェイク
-    if (this._cameraShake > 0.002) {
-      this.camera.position.x += (Math.random() - 0.5) * this._cameraShake;
-      this.camera.position.y += (Math.random() - 0.5) * this._cameraShake;
-      this._cameraShake = Math.max(0, this._cameraShake - dt * 1.15);
-    }
-
-    this.camera.lookAt(this._camSmoothLook);
-
-    // スコープ覗き込み中は自キャラを完全非表示にして一切映らないようにする
-    fighter.model.root.visible = fighter.alive && !scoped;
-
-    // 非スコープ時：近距離戦（敵が6m以内）や壁際でカメラが近づいたときに自キャラを半透明化して照準を見やすくする
-    let targetOpacity = 1.0;
-    if (!scoped && (actualDist < 3.4 || nearestEnemyDist < 5.8)) {
-      const distAlpha = actualDist < 3.4 ? 0.28 + ((actualDist - 0.65) / 2.75) * 0.52 : 1.0;
-      const enemyAlpha = nearestEnemyDist < 5.8 ? 0.34 + Math.max(0, (nearestEnemyDist - 1.8) / 4.0) * 0.56 : 1.0;
-      targetOpacity = Math.min(distAlpha, enemyAlpha);
-    }
-    this._selfOpacity += (targetOpacity - this._selfOpacity) * damp(11);
-    fighter.model.setSelfOpacity(this._selfOpacity);
-  }
-
-  /**
-   * 画面中央クロスヘアのレイから正確な3D照準ポイントを算出。
-   * エイムアシスト有効時は照準付近の敵へ弱く吸い付かせる。
-   */
-  _computeCrosshairAimPoint() {
-    const origin = this.camera.position.clone();
-    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
-    const hit = this.physics.raycast(origin, dir, 90);
-    const rawPoint = hit ? hit.point : origin.clone().addScaledVector(dir, 90);
-
-    this.aimAssistActive = false;
-    if (!this.aimAssistEnabled || !this.player || !this.player.alive) {
-      return rawPoint;
-    }
-
-    // スナイパー（アイビス・ライトニング・イーグレット）の仕様：
-    // 腰撃ち（非スコープ）時はエイムアシストを完全無効化。スコープ覗き込み（ADS）時のみ微弱アシスト有効。
-    const activeSniper = this.player.getActiveSniperId ? this.player.getActiveSniperId() : null;
-    const isScoped = this.player.isScoped();
-    if (activeSniper && !isScoped) {
-      return rawPoint;
-    }
-
-    const playerEye = this.player.getEyePosition();
-    const maxAngleRad = ((activeSniper ? 2.6 : 8.5) * Math.PI) / 180;
-    const maxAssistDist = activeSniper ? 105 : 62;
-    const pullStrength = activeSniper ? 0.36 : 0.78;
-    const minCos = Math.cos(maxAngleRad);
-
-    let bestTarget = null;
-    let bestDot = minCos;
-    let bestCenter = null;
-
-    for (const f of this.fighters) {
-      if (!f.alive || f.team === this.player.team) continue;
-      const center = f.getCenterPosition();
-      const toEnemyFromCam = new THREE.Vector3().subVectors(center, origin);
-      const dist = toEnemyFromCam.length();
-      if (dist > maxAssistDist || dist < 1.0) continue;
-
-      const dot = dir.dot(toEnemyFromCam.divideScalar(dist));
-      if (dot > bestDot && this.physics.hasLineOfSight(playerEye, center)) {
-        bestDot = dot;
-        bestTarget = f;
-        bestCenter = center;
-      }
-    }
-
-    if (bestTarget && bestCenter) {
-      this.aimAssistActive = true;
-      // 敵の移動方向へわずかに先読みしつつ吸い付かせる（スナイパーADS時は微弱補正のみ）
-      const leadPos = bestCenter.clone().addScaledVector(bestTarget.velocity, activeSniper ? 0.03 : 0.08);
-      const rawAtEnemyDist = origin.clone().addScaledVector(dir, origin.distanceTo(bestCenter));
-      return rawAtEnemyDist.lerp(leadPos, pullStrength);
-    }
-
-    return rawPoint;
   }
 }
