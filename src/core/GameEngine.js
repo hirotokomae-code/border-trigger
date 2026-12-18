@@ -97,6 +97,8 @@ export class GameEngine {
     this.trainingMapDef = null;
     this._trainingDistAccum = 0;
     this.weatherId = 'clear';
+    this.currentModeLabel = '1vs1 タイマン戦';
+    this.currentMapName = 'ボーダー訓練室';
     this.squadTeams = [TEAMS.ALLY, TEAMS.ENEMY];
     this.squadPoints = {};
     this._pvpSquadScores = null;
@@ -454,6 +456,8 @@ export class GameEngine {
     this.trainingMapDef = null;
     this._trainingDistAccum = 0;
     this.weatherId = 'clear';
+    this.currentModeLabel = '1vs1 タイマン戦';
+    this.currentMapName = 'ボーダー訓練室';
     this.squadTeams = [TEAMS.ALLY, TEAMS.ENEMY];
     this.squadPoints = {};
     this._pvpSquadScores = null;
@@ -694,6 +698,8 @@ export class GameEngine {
     this.mode = 'playing';
     this.paused = false;
 
+    this.currentModeLabel = modeDef.name;
+    this.currentMapName = mapDef.name;
     const weatherDef = getWeatherDef(weatherId);
     this.hud.initMatch(modeDef, mapDef, this.player, this.fighters, { isRankWar: this.isRankWar, weatherName: weatherDef.name });
     document.getElementById('hud-ping-pill')?.classList.add('hidden');
@@ -834,6 +840,8 @@ export class GameEngine {
     this.mode = 'playing';
     this.paused = false;
 
+    this.currentModeLabel = modeDef.name;
+    this.currentMapName = mapDef.name;
     const weatherDef = getWeatherDef(this.weatherId);
     this.hud.initMatch(modeDef, mapDef, this.player, this.fighters, { isRankWar: this.isRankWar, weatherName: weatherDef.name });
     document.getElementById('hud-ping-pill')?.classList.remove('hidden');
@@ -1305,6 +1313,9 @@ export class GameEngine {
             fighters: this.fighters,
             isPvP: wasPvP,
             isRankWar: wasRankWar,
+            isTraining: false,
+            modeLabel: this.currentModeLabel,
+            mapName: this.currentMapName,
             squadScores,
             myNetTeam: this.myNetTeam,
           });
