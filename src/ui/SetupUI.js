@@ -5,6 +5,7 @@ import {
   STAT_DEFINITIONS,
   STAT_PRESETS,
   DEFAULT_LOADOUT,
+  DEFAULT_CPU_LOADOUT,
   RECOMMENDED_BUILDS,
   GAME_MODES,
   WEATHER_MODES,
@@ -14,6 +15,7 @@ import {
 } from '../config/constants.js';
 import { TRIGGER_LIST, TRIGGERS, TRIGGER_CATEGORIES, getTriggerDef } from '../config/triggers.js';
 import { MAP_LIST, MAPS } from '../config/maps.js';
+import { AI_ARCHETYPES } from '../ai/AIController.js';
 
 const PICKER_CATEGORIES = [
   { id: 'all',     label: 'すべて',           match: (t) => t.id !== 'none' },
@@ -32,18 +34,24 @@ const STORAGE_KEY = 'border_trigger_setup_v1';
 const SAVED_BUILDS_KEY = 'border_trigger_saved_builds_v1';
 const MAX_SAVED_BUILDS = 8;
 
+function cloneLoadout(lo, fallback = DEFAULT_LOADOUT) {
+  const src = lo || fallback;
+  return {
+    main: [0, 1, 2, 3].map((i) => (src.main && TRIGGERS[src.main[i]] ? src.main[i] : fallback.main[i])),
+    sub: [0, 1, 2, 3].map((i) => (src.sub && TRIGGERS[src.sub[i]] ? src.sub[i] : fallback.sub[i])),
+  };
+}
+
 function cloneConfig(cfg) {
   return {
     stats: { ...cfg.stats },
-    loadout: {
-      main: [...cfg.loadout.main],
-      sub: [...cfg.loadout.sub],
-    },
+    loadout: cloneLoadout(cfg.loadout, DEFAULT_LOADOUT),
     modeId: cfg.modeId,
     mapId: cfg.mapId,
     weatherId: cfg.weatherId || 'clear',
     difficultyId: cfg.difficultyId,
     cpuPresetId: cfg.cpuPresetId || 'random',
+    cpuLoadout: cloneLoadout(cfg.cpuLoadout, DEFAULT_CPU_LOADOUT),
   };
 }
 
@@ -66,6 +74,7 @@ export class SetupUI {
       weatherId: 'clear',
       difficultyId: 'normal',
       cpuPresetId: 'random',
+      cpuLoadout: cloneLoadout(DEFAULT_CPU_LOADOUT, DEFAULT_CPU_LOADOUT),
     };
     this._loadSavedState();
 
@@ -87,6 +96,12 @@ export class SetupUI {
     this.elWeatherSelector = document.getElementById('weather-selector');
     this.elDifficultySelector = document.getElementById('difficulty-selector');
     this.elCpuPresetSelector = document.getElementById('cpu-preset-selector');
+    this.elCpuCustomBox = document.getElementById('cpu-custom-loadout-box');
+    this.elCpuCustomTitle = document.getElementById('cpu-custom-title');
+    this.elCpuMainSlots = document.getElementById('cpu-main-slots');
+    this.elCpuSubSlots = document.getElementById('cpu-sub-slots');
+    this.btnCpuCopyPlayer = document.getElementById('btn-cpu-copy-player');
+    this.btnCpuRandomLoadout = document.getElementById('btn-cpu-random-loadout');
     this.elFooterSummary = document.getElementById('setup-footer-summary');
     this.btnSortie = document.getElementById('btn-sortie');
 
@@ -170,6 +185,9 @@ export class SetupUI {
       if (saved && CPU_PRESETS.some((p) => p.id === saved.cpuPresetId)) {
         this.state.cpuPresetId = saved.cpuPresetId;
       }
+      if (saved && saved.cpuLoadout) {
+        this.state.cpuLoadout = cloneLoadout(saved.cpuLoadout, DEFAULT_CPU_LOADOUT);
+      }
     } catch {
       // Ignore storage errors
     }
@@ -193,6 +211,16 @@ export class SetupUI {
   applyBuildPreset(build) {
     if (!build) return;
     this._applyBuild(build);
+  }
+
+  /**
+   * トレーニングモード中の即時編成変更をセットアップ画面とlocalStorageにも同期する。
+   */
+  updateLoadoutOnly(nextLoadout) {
+    if (!nextLoadout) return;
+    this.state.loadout = cloneLoadout(nextLoadout, DEFAULT_LOADOUT);
+    this._renderLoadout();
+    this._saveState(true);
   }
 
   _updateFooterSummary() {
@@ -241,6 +269,23 @@ export class SetupUI {
       });
     }
 
+    this.btnCpuCopyPlayer?.addEventListener('click', () => {
+      this._syncLoadoutFromDom();
+      this.state.cpuLoadout = cloneLoadout(this.state.loadout, DEFAULT_CPU_LOADOUT);
+      this.state.cpuPresetId = 'custom';
+      this._renderCpuPresets();
+      this._renderCpuCustomLoadout();
+      this._saveState();
+    });
+
+    this.btnCpuRandomLoadout?.addEventListener('click', () => {
+      this.state.cpuLoadout = this._generateRandomCpuLoadout();
+      this.state.cpuPresetId = 'custom';
+      this._renderCpuPresets();
+      this._renderCpuCustomLoadout();
+      this._saveState();
+    });
+
     this._initPickerModal();
     this._renderStats();
     this._renderLoadout();
@@ -251,8 +296,24 @@ export class SetupUI {
     this._renderWeathers();
     this._renderDifficulties();
     this._renderCpuPresets();
+    this._renderCpuCustomLoadout();
     this._updateFooterSummary();
     this._showTriggerInfo(this.state.loadout.main[0]);
+  }
+
+  _generateRandomCpuLoadout() {
+    const allIds = TRIGGER_LIST.filter((t) => t.id !== 'none').map((t) => t.id);
+    const offenseIds = TRIGGER_LIST.filter(
+      (t) =>
+        t.category === TRIGGER_CATEGORIES.MELEE ||
+        t.category === TRIGGER_CATEGORIES.SHOOTER ||
+        t.category === TRIGGER_CATEGORIES.SNIPER ||
+        t.category === TRIGGER_CATEGORIES.HYBRID
+    ).map((t) => t.id);
+    const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+    const main = [pick(offenseIds), pick(allIds), pick(allIds), pick(allIds)];
+    const sub = [pick(allIds), pick(allIds), pick(allIds), pick(allIds)];
+    return { main, sub };
   }
 
   _initPickerModal() {
@@ -275,10 +336,28 @@ export class SetupUI {
 
   _openTriggerPicker(hand, slotIdx, keyLabel) {
     if (!this.elPickerModal) return;
-    this._pickerTarget = { hand, slotIdx, keyLabel };
     const handTitle = hand === 'main' ? 'MAIN（右手）' : 'SUB（左手）';
+    this.openCustomTriggerPicker({
+      title: `${handTitle} スロット [${keyLabel}] のトリガーを選択`,
+      hand,
+      currentId: this.state.loadout[hand][slotIdx],
+      onSelect: (triggerId) => {
+        this.state.loadout[hand][slotIdx] = TRIGGERS[triggerId] ? triggerId : 'none';
+        this._renderLoadout();
+        this._showTriggerInfo(this.state.loadout[hand][slotIdx]);
+        this._saveState();
+      },
+    });
+  }
+
+  /**
+   * 外部（CPUカスタム編成・オンラインロビー等）からも共通のビジュアルトリガー選択モーダルを開ける汎用API。
+   */
+  openCustomTriggerPicker({ title, hand = 'main', currentId = 'none', onSelect }) {
+    if (!this.elPickerModal) return;
+    this._pickerTarget = { hand, currentId, onSelect };
     if (this.elPickerTitle) {
-      this.elPickerTitle.textContent = `${handTitle} スロット [${keyLabel}] のトリガーを選択`;
+      this.elPickerTitle.textContent = title || 'トリガーを選択';
     }
     this._renderPickerTabs();
     this._renderPickerGrid();
@@ -292,12 +371,10 @@ export class SetupUI {
 
   _selectTriggerForTarget(triggerId) {
     if (!this._pickerTarget) return;
-    const { hand, slotIdx } = this._pickerTarget;
-    this.state.loadout[hand][slotIdx] = TRIGGERS[triggerId] ? triggerId : 'none';
-    this._renderLoadout();
-    this._showTriggerInfo(this.state.loadout[hand][slotIdx]);
-    this._saveState();
+    const safeId = TRIGGERS[triggerId] ? triggerId : 'none';
+    const cb = this._pickerTarget.onSelect;
     this._closeTriggerPicker();
+    if (cb) cb(safeId);
   }
 
   _renderPickerTabs() {
@@ -320,8 +397,7 @@ export class SetupUI {
 
   _renderPickerGrid() {
     if (!this.elPickerGrid || !this._pickerTarget) return;
-    const { hand, slotIdx } = this._pickerTarget;
-    const currentId = this.state.loadout[hand][slotIdx];
+    const { hand, currentId } = this._pickerTarget;
     const cat = PICKER_CATEGORIES.find((c) => c.id === this._pickerCategory) || PICKER_CATEGORIES[0];
     const items = TRIGGER_LIST.filter((t) => t.allowedHands.includes(hand) && cat.match(t));
 
@@ -694,11 +770,81 @@ export class SetupUI {
       `;
       card.addEventListener('click', () => {
         this.state.cpuPresetId = preset.id;
+        // 戦型プリセット選択時はその基本装備をカスタム枠にもプレビュー反映（後から1枠だけ変えやすい）
+        if (AI_ARCHETYPES[preset.id]?.loadout) {
+          this.state.cpuLoadout = cloneLoadout(AI_ARCHETYPES[preset.id].loadout, DEFAULT_CPU_LOADOUT);
+        }
         this._renderCpuPresets();
+        this._renderCpuCustomLoadout();
         this._saveState();
       });
       this.elCpuPresetSelector.appendChild(card);
     }
+  }
+
+  _renderCpuCustomLoadout() {
+    if (!this.elCpuMainSlots || !this.elCpuSubSlots) return;
+    const isCustom = this.state.cpuPresetId === 'custom';
+    const presetDef = CPU_PRESETS.find((p) => p.id === this.state.cpuPresetId) || CPU_PRESETS[0];
+    this.elCpuCustomBox?.classList.toggle('is-custom-active', isCustom);
+
+    // プリセット選択時はその戦型の装備を参考表示、枠をクリックすると即カスタム編成へ移行して全19種から変更可能
+    const displayLoadout =
+      !isCustom && AI_ARCHETYPES[this.state.cpuPresetId]?.loadout
+        ? AI_ARCHETYPES[this.state.cpuPresetId].loadout
+        : this.state.cpuLoadout;
+
+    if (this.elCpuCustomTitle) {
+      this.elCpuCustomTitle.textContent = isCustom
+        ? 'CPUカスタム編成【有効】（全19種・枠クリックで変更）'
+        : this.state.cpuPresetId === 'random'
+          ? 'CPUトリガー個別選択（枠クリックでカスタム編成へ切替）'
+          : `CPU装備プレビュー：${presetDef.name}（枠クリックで個別変更）`;
+    }
+
+    const renderSlots = (hand, container, labels) => {
+      container.innerHTML = '';
+      for (let i = 0; i < 4; i++) {
+        const tid = (displayLoadout[hand] && displayLoadout[hand][i]) || 'none';
+        const def = getTriggerDef(tid);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `cpu-slot-btn ${tid === 'none' ? 'is-empty' : ''}`;
+        btn.dataset.cpuHand = hand;
+        btn.dataset.cpuSlot = String(i);
+        btn.dataset.triggerId = tid;
+        btn.style.setProperty('--trig-accent', hexColor(def.color));
+        btn.innerHTML = `
+          <span class="csb-key">${labels[i]}</span>
+          <span class="csb-name">${tid === 'none' ? '未装備' : def.name}</span>
+          <span class="csb-caret">▾</span>
+        `;
+        btn.addEventListener('mouseenter', () => this._showTriggerInfo(tid));
+        btn.addEventListener('click', () => {
+          const handTitle = hand === 'main' ? 'CPU MAIN（右手）' : 'CPU SUB（左手）';
+          this.openCustomTriggerPicker({
+            title: `${handTitle} スロット [${labels[i]}] のトリガーを選択（全19種）`,
+            hand,
+            currentId: tid,
+            onSelect: (chosenId) => {
+              if (!isCustom && AI_ARCHETYPES[this.state.cpuPresetId]?.loadout) {
+                this.state.cpuLoadout = cloneLoadout(AI_ARCHETYPES[this.state.cpuPresetId].loadout, DEFAULT_CPU_LOADOUT);
+              }
+              this.state.cpuLoadout[hand][i] = chosenId;
+              this.state.cpuPresetId = 'custom';
+              this._renderCpuPresets();
+              this._renderCpuCustomLoadout();
+              this._showTriggerInfo(chosenId);
+              this._saveState();
+            },
+          });
+        });
+        container.appendChild(btn);
+      }
+    };
+
+    renderSlots('main', this.elCpuMainSlots, ['1', '2', '3', '4']);
+    renderSlots('sub', this.elCpuSubSlots, ['Z', 'X', 'C', 'V']);
   }
 
   _syncLoadoutFromDom() {
@@ -725,6 +871,7 @@ export class SetupUI {
     this._renderWeathers();
     this._renderDifficulties();
     this._renderCpuPresets();
+    this._renderCpuCustomLoadout();
     this._saveState(true);
   }
 

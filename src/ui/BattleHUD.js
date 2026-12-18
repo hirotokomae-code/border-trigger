@@ -146,6 +146,11 @@ export class BattleHUD {
     }
   }
 
+  refreshPalettes(player) {
+    if (!player) return;
+    this._buildPalettes(player);
+  }
+
   _buildPalettes(player) {
     const mainKeys = ['1', '2', '3', '4'];
     const subKeys = ['Z', 'X', 'C', 'V'];
@@ -533,8 +538,8 @@ export class BattleHUD {
     }
     if (id === 'chameleon') {
       return player.chameleonActive
-        ? '光学迷彩 稼働中（目視透明・レーダーは映る / 8.0ENG/s）'
-        : '押下で目視透明化（レーダーには映る / 8.0ENG/s）';
+        ? '光学迷彩 稼働中（目視透明・レーダーは映る / 5.0ENG/s）'
+        : '押下で目視透明化（高速解除0.08s / 5.0ENG/s）';
     }
     if (id === 'escudo') {
       const m = player.getEscudoMode(hand);
@@ -563,7 +568,7 @@ export class BattleHUD {
       }
       return linked
         ? 'LINKED【弧月連動】弧月の長押しチャージで自動発動！(24ENG)'
-        : '押下で14.5m広範囲一閃 (消費24ENG / 弧月と連動可)';
+        : '反対の手に「弧月」を起動して連動発動 (LINKED必須・24ENG)';
     }
     if (id === 'kogetsu') {
       const senkuHand = player.getSenkuLinkedHand ? player.getSenkuLinkedHand() : null;

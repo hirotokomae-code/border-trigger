@@ -1,6 +1,21 @@
 import { MAP_LIST } from '../config/maps.js';
-import { RECOMMENDED_BUILDS, WEATHER_MODES, computeDerivedStats } from '../config/constants.js';
-import { getTriggerDef } from '../config/triggers.js';
+import {
+  RECOMMENDED_BUILDS,
+  WEATHER_MODES,
+  AI_DIFFICULTIES,
+  CPU_PRESETS,
+  DEFAULT_CPU_LOADOUT,
+  computeDerivedStats,
+} from '../config/constants.js';
+import { TRIGGER_LIST, TRIGGER_CATEGORIES, getTriggerDef } from '../config/triggers.js';
+
+const LOBBY_FORMAT_OPTIONS = [
+  { id: '1v1', label: '1vs1 タイマン戦 (2人)' },
+  { id: '2v2', label: '2vs2 チーム戦 (最大4人+AI)' },
+  { id: '3v3', label: '3vs3 チーム戦 (最大6人+AI)' },
+  { id: 'rank3', label: 'B級ランク3部隊 (三つ巴+AI)' },
+  { id: 'rank4', label: 'B級ランク4部隊 (四つ巴+AI)' },
+];
 
 const CALLSIGN_KEY = 'border_trigger_callsign_v1';
 
@@ -8,11 +23,12 @@ const CALLSIGN_KEY = 'border_trigger_callsign_v1';
  * オンラインPvP（合言葉ルーム・クイックマッチ・待機ロビー・ルーム内編成変更・Ping表示）を統括するUI。
  */
 export class LobbyUI {
-  constructor(net, events, getSetupConfig, applyBuildPreset = null) {
+  constructor(net, events, getSetupConfig, applyBuildPreset = null, openCustomTriggerPicker = null) {
     this.net = net;
     this.events = events;
     this.getSetupConfig = getSetupConfig;
     this.applyBuildPreset = applyBuildPreset;
+    this.openCustomTriggerPicker = openCustomTriggerPicker;
 
     this.playTab = 'cpu'; // 'cpu' | 'pvp'
     this.pvpFormat = '1v1'; // '1v1' | '2v2' | '3v3'
@@ -43,8 +59,17 @@ export class LobbyUI {
     this.elLobbyCode = document.getElementById('lobby-room-code');
     this.btnCopyCode = document.getElementById('btn-copy-room-code');
     this.elLobbyFormat = document.getElementById('lobby-format-badge');
+    this.elLobbyHostHint = document.getElementById('lobby-host-hint');
+    this.elLobbyFormatSelect = document.getElementById('lobby-format-select');
     this.elLobbyMapSelect = document.getElementById('lobby-map-select');
     this.elLobbyWeatherSelect = document.getElementById('lobby-weather-select');
+    this.elLobbyCpuDiffSelect = document.getElementById('lobby-cpu-diff-select');
+    this.elLobbyCpuPresetSelect = document.getElementById('lobby-cpu-preset-select');
+    this.elLobbyCpuCustomWrap = document.getElementById('lobby-cpu-custom-wrap');
+    this.elLobbyCpuMainSlots = document.getElementById('lobby-cpu-main-slots');
+    this.elLobbyCpuSubSlots = document.getElementById('lobby-cpu-sub-slots');
+    this.btnLobbyCpuCopySelf = document.getElementById('btn-lobby-cpu-copy-self');
+    this.btnLobbyCpuRandom = document.getElementById('btn-lobby-cpu-random');
     this.elLobbyTeamsGrid = document.getElementById('lobby-teams-grid');
     this.elLobbyNotice = document.getElementById('lobby-notice');
     this.btnToggleReady = document.getElementById('btn-lobby-ready');
@@ -130,6 +155,20 @@ export class LobbyUI {
       }
     });
 
+    // ロビー用対戦ルール選択肢生成（部屋を作り直さず変更可能）
+    if (this.elLobbyFormatSelect) {
+      this.elLobbyFormatSelect.innerHTML = '';
+      for (const fmt of LOBBY_FORMAT_OPTIONS) {
+        const opt = document.createElement('option');
+        opt.value = fmt.id;
+        opt.textContent = fmt.label;
+        this.elLobbyFormatSelect.appendChild(opt);
+      }
+      this.elLobbyFormatSelect.addEventListener('change', () => {
+        this.net.updateRoomSettings({ format: this.elLobbyFormatSelect.value });
+      });
+    }
+
     // ロビー用マップ選択肢生成
     if (this.elLobbyMapSelect) {
       this.elLobbyMapSelect.innerHTML = '';
@@ -140,7 +179,7 @@ export class LobbyUI {
         this.elLobbyMapSelect.appendChild(opt);
       }
       this.elLobbyMapSelect.addEventListener('change', () => {
-        this.net.setMap(this.elLobbyMapSelect.value);
+        this.net.updateRoomSettings({ mapId: this.elLobbyMapSelect.value });
       });
     }
 
@@ -154,9 +193,75 @@ export class LobbyUI {
         this.elLobbyWeatherSelect.appendChild(opt);
       }
       this.elLobbyWeatherSelect.addEventListener('change', () => {
-        this.net.setWeather(this.elLobbyWeatherSelect.value);
+        this.net.updateRoomSettings({ weatherId: this.elLobbyWeatherSelect.value });
       });
     }
+
+    // ロビー用CPUレベル選択肢生成
+    if (this.elLobbyCpuDiffSelect) {
+      this.elLobbyCpuDiffSelect.innerHTML = '';
+      for (const d of AI_DIFFICULTIES) {
+        const opt = document.createElement('option');
+        opt.value = d.id;
+        opt.textContent = d.name;
+        this.elLobbyCpuDiffSelect.appendChild(opt);
+      }
+      this.elLobbyCpuDiffSelect.addEventListener('change', () => {
+        this.net.updateRoomSettings({ cpuDifficulty: this.elLobbyCpuDiffSelect.value });
+      });
+    }
+
+    // ロビー用CPU装備プリセット選択肢生成
+    if (this.elLobbyCpuPresetSelect) {
+      this.elLobbyCpuPresetSelect.innerHTML = '';
+      for (const p of CPU_PRESETS) {
+        const opt = document.createElement('option');
+        opt.value = p.id;
+        opt.textContent = p.name;
+        this.elLobbyCpuPresetSelect.appendChild(opt);
+      }
+      this.elLobbyCpuPresetSelect.addEventListener('change', () => {
+        const nextPreset = this.elLobbyCpuPresetSelect.value;
+        if (nextPreset === 'custom') {
+          const fallbackLo = this.room?.cpuLoadout || this.getSetupConfig()?.cpuLoadout || DEFAULT_CPU_LOADOUT;
+          this.net.updateRoomSettings({ cpuPreset: 'custom', cpuLoadout: fallbackLo });
+        } else {
+          this.net.updateRoomSettings({ cpuPreset: nextPreset });
+        }
+      });
+    }
+
+    // ロビー内CPUカスタム編成ショートカット（ホスト用）
+    this.btnLobbyCpuCopySelf?.addEventListener('click', () => {
+      if (!this.room || this.room.hostId !== this.net.clientId) return;
+      const cfg = this.getSetupConfig();
+      if (cfg && cfg.loadout) {
+        this.net.updateRoomSettings({
+          cpuPreset: 'custom',
+          cpuLoadout: { main: [...cfg.loadout.main], sub: [...cfg.loadout.sub] },
+        });
+      }
+    });
+
+    this.btnLobbyCpuRandom?.addEventListener('click', () => {
+      if (!this.room || this.room.hostId !== this.net.clientId) return;
+      const allIds = TRIGGER_LIST.filter((t) => t.id !== 'none').map((t) => t.id);
+      const offenseIds = TRIGGER_LIST.filter(
+        (t) =>
+          t.category === TRIGGER_CATEGORIES.MELEE ||
+          t.category === TRIGGER_CATEGORIES.SHOOTER ||
+          t.category === TRIGGER_CATEGORIES.SNIPER ||
+          t.category === TRIGGER_CATEGORIES.HYBRID
+      ).map((t) => t.id);
+      const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+      this.net.updateRoomSettings({
+        cpuPreset: 'custom',
+        cpuLoadout: {
+          main: [pick(offenseIds), pick(allIds), pick(allIds), pick(allIds)],
+          sub: [pick(allIds), pick(allIds), pick(allIds), pick(allIds)],
+        },
+      });
+    });
 
     // CPU戦 / オンラインPvP タブ切替
     this.tabBtns.forEach((btn) => {
@@ -338,6 +443,9 @@ export class LobbyUI {
       name: this.getCallsign(),
       mapId: cfg.mapId,
       weatherId: cfg.weatherId || 'clear',
+      cpuDifficulty: cfg.difficultyId || 'normal',
+      cpuPreset: cfg.cpuPresetId || 'random',
+      cpuLoadout: cfg.cpuLoadout || DEFAULT_CPU_LOADOUT,
       stats: cfg.stats,
       loadout: cfg.loadout,
     };
@@ -446,6 +554,15 @@ export class LobbyUI {
     }
 
     const isHost = room.hostId === this.net.clientId;
+    if (this.elLobbyHostHint) {
+      this.elLobbyHostHint.textContent = isHost
+        ? 'あなたはホストです（ルール・CPU設定をそのまま変更できます）'
+        : 'ルール・CPU設定はホストが変更可能（変更時は自動で同期されます）';
+    }
+    if (this.elLobbyFormatSelect) {
+      this.elLobbyFormatSelect.value = room.format || '1v1';
+      this.elLobbyFormatSelect.disabled = !isHost;
+    }
     if (this.elLobbyMapSelect) {
       this.elLobbyMapSelect.value = room.mapId;
       this.elLobbyMapSelect.disabled = !isHost;
@@ -454,6 +571,22 @@ export class LobbyUI {
       this.elLobbyWeatherSelect.value = room.weatherId || 'clear';
       this.elLobbyWeatherSelect.disabled = !isHost;
     }
+    const cpuDiffId = room.cpuDifficulty || 'normal';
+    const cpuPresetId = room.cpuPreset || 'random';
+    if (this.elLobbyCpuDiffSelect) {
+      this.elLobbyCpuDiffSelect.value = cpuDiffId;
+      this.elLobbyCpuDiffSelect.disabled = !isHost;
+    }
+    if (this.elLobbyCpuPresetSelect) {
+      this.elLobbyCpuPresetSelect.value = cpuPresetId;
+      this.elLobbyCpuPresetSelect.disabled = !isHost;
+    }
+    const diffDef = AI_DIFFICULTIES.find((d) => d.id === cpuDiffId) || AI_DIFFICULTIES[1];
+    const presetDef = CPU_PRESETS.find((p) => p.id === cpuPresetId) || CPU_PRESETS[0];
+    const aiSummaryLabel = `${diffDef.name.split('（')[0]} / ${presetDef.name}`;
+
+    // ロビー内CPUカスタム編成（全19種）パネルの描画
+    this._renderLobbyCpuCustom(room, isHost);
 
     const teamStyles = {
       A: { label: 'TEAM A（青）', cls: 'team-a-col', colorCls: 'main-color' },
@@ -499,7 +632,7 @@ export class LobbyUI {
           } else {
             card.className = 'lobby-member-card empty';
             card.innerHTML = `
-              <div class="lm-name"><span>空き枠${room.format !== '1v1' ? '（開始時にAI自動補充）' : '（対戦相手待機中）'}</span></div>
+              <div class="lm-name"><span>空き枠${room.format !== '1v1' ? `（AI補充：${aiSummaryLabel}）` : '（対戦相手待機中）'}</span></div>
               <span class="lm-status ai">${room.format !== '1v1' ? 'AI FILL' : 'OPEN'}</span>
             `;
           }
@@ -543,5 +676,60 @@ export class LobbyUI {
     } else {
       this._setLobbyNotice(isHost ? '準備完了！「出撃開始」を押して戦闘開始！' : 'ホストの出撃開始を待っています...', false);
     }
+  }
+
+  _renderLobbyCpuCustom(room, isHost) {
+    if (!this.elLobbyCpuCustomWrap || !this.elLobbyCpuMainSlots || !this.elLobbyCpuSubSlots) return;
+    const isCustom = (room.cpuPreset || 'random') === 'custom';
+    this.elLobbyCpuCustomWrap.classList.toggle('hidden', !isCustom);
+    if (!isCustom) return;
+
+    this.elLobbyCpuCustomWrap.classList.add('is-custom-active');
+    if (this.btnLobbyCpuCopySelf) this.btnLobbyCpuCopySelf.disabled = !isHost;
+    if (this.btnLobbyCpuRandom) this.btnLobbyCpuRandom.disabled = !isHost;
+
+    const lo = room.cpuLoadout || DEFAULT_CPU_LOADOUT;
+    const renderHand = (hand, container, labels) => {
+      container.innerHTML = '';
+      for (let i = 0; i < 4; i++) {
+        const tid = (lo[hand] && lo[hand][i]) || 'none';
+        const def = getTriggerDef(tid);
+        const accent = `#${(Number(def.color) || 0x38d9ff).toString(16).padStart(6, '0')}`;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `cpu-slot-btn ${tid === 'none' ? 'is-empty' : ''}`;
+        btn.disabled = !isHost;
+        btn.dataset.lobbyCpuHand = hand;
+        btn.dataset.lobbyCpuSlot = String(i);
+        btn.style.setProperty('--trig-accent', accent);
+        btn.innerHTML = `
+          <span class="csb-key">${labels[i]}</span>
+          <span class="csb-name">${tid === 'none' ? '未装備' : def.name}</span>
+          <span class="csb-caret">${isHost ? '▾' : ''}</span>
+        `;
+        if (isHost && this.openCustomTriggerPicker) {
+          btn.addEventListener('click', () => {
+            const handTitle = hand === 'main' ? 'ルームCPU MAIN' : 'ルームCPU SUB';
+            this.openCustomTriggerPicker({
+              title: `${handTitle} スロット [${labels[i]}] を選択（全19種）`,
+              hand,
+              currentId: tid,
+              onSelect: (chosenId) => {
+                const nextLo = {
+                  main: [...(lo.main || DEFAULT_CPU_LOADOUT.main)],
+                  sub: [...(lo.sub || DEFAULT_CPU_LOADOUT.sub)],
+                };
+                nextLo[hand][i] = chosenId;
+                this.net.updateRoomSettings({ cpuPreset: 'custom', cpuLoadout: nextLo });
+              },
+            });
+          });
+        }
+        container.appendChild(btn);
+      }
+    };
+
+    renderHand('main', this.elLobbyCpuMainSlots, ['1', '2', '3', '4']);
+    renderHand('sub', this.elLobbyCpuSubSlots, ['Z', 'X', 'C', 'V']);
   }
 }
