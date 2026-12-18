@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import { TRIGGER_CATEGORIES, getTriggerDef } from '../config/triggers.js';
 import { Projectile } from '../entities/Projectile.js';
+import { DeployableManager } from './DeployableManager.js';
+import { replayRemoteAction as replayRemoteTriggerAction } from './RemoteActionReplayer.js';
 
 /**
- * 同時起動制限（Main 1 + Sub 1）と初期6種トリガーの戦闘ロジックを統括するシステム。
- * トリガー種別ごとの処理を分離しているため、新トリガーの追加が容易。
+ * 同時起動制限（Main 1 + Sub 1）と全トリガーの戦闘ロジックを統括するシステム。
+ * 設置物（エスクード・スパイダー）は DeployableManager、PvP再現は RemoteActionReplayer へ責務分離。
  */
 export class TriggerSystem {
   constructor(scene, physics, effects, events) {
@@ -14,8 +16,7 @@ export class TriggerSystem {
     this.events = events;
     this.projectiles = [];
     this._projectilePool = [];
-    this.escudos = [];
-    this.wireZones = [];
+    this.deployables = new DeployableManager(scene, physics);
     this.pvpCallbacks = null;
   }
 
@@ -55,15 +56,7 @@ export class TriggerSystem {
     }
     this.projectiles = [];
     this._projectilePool = [];
-    for (const e of this.escudos) {
-      if (e.mesh) this.scene.remove(e.mesh);
-      if (e.solid) e.solid.destroyed = true;
-    }
-    this.escudos = [];
-    for (const w of this.wireZones) {
-      if (w.mesh) this.scene.remove(w.mesh);
-    }
-    this.wireZones = [];
+    this.deployables.clear();
   }
 
   /**
@@ -135,11 +128,11 @@ export class TriggerSystem {
       const triggerId = fighter.getActiveTriggerId(h.hand);
       const def = getTriggerDef(triggerId);
 
-      // カメレオン（完全光学迷彩）起動中は他トリガー使用不可。別トリガー押下で自動解除して移行
+      // カメレオン（完全光学迷彩）起動中は他トリガー使用不可。別トリガー押下で自動解除して即座に移行
       if (fighter.chameleonActive && triggerId !== 'chameleon') {
         if (h.pressed) {
           fighter.chameleonActive = false;
-          fighter.switchLockTimer = Math.max(fighter.switchLockTimer, 0.22);
+          fighter.switchLockTimer = Math.max(fighter.switchLockTimer, 0.08);
           if (fighter.isPlayer && this.events) {
             this.events.emit('banner', { text: 'カメレオン解除（攻撃へ移行）' });
             this.events.emit('sfx', { type: 'modeToggle' });
@@ -413,15 +406,7 @@ export class TriggerSystem {
       });
     }
 
-    // 射線上の障害物・エスクードにも斬撃ダメージ
-    const wallHit = this.physics.raycast(origin, aimDir, range);
-    if (wallHit && wallHit.solid && wallHit.solid.destructibleHp) {
-      const wDmg = damage * 1.45;
-      this._damageObstacle(wallHit.solid, wDmg, wallHit.point);
-      this.effects.spawnHitSpark(wallHit.point, 0x22ff99, 10);
-    }
-
-    // 広範囲の敵へ柔軟刃斬撃判定（しなって回り込むためシールド貫通補正+0.22）
+    // 広範囲の敵へ柔軟刃斬撃判定（壁破壊より先に射線判定し、遮蔽物裏への貫通同時ヒットを防止）
     const minCos = Math.cos(((arcDeg * 0.5) * Math.PI) / 180);
     for (const enemy of allFighters) {
       if (!enemy.alive || enemy.team === fighter.team) continue;
@@ -462,25 +447,35 @@ export class TriggerSystem {
           this.events.emit('playerHit', {
             target: enemy,
             damage: res.applied,
+            rawDamage: res.rawApplied ?? res.applied,
             blocked: res.blocked,
             position: enemyPos,
           });
         }
       }
     }
+
+    // 射線上の障害物・エスクードへの斬撃ダメージ（敵の射線判定後に適用）
+    const wallHit = this.physics.raycast(origin, aimDir, range);
+    if (wallHit && wallHit.solid && wallHit.solid.destructibleHp) {
+      const wDmg = damage * 1.45;
+      this._damageObstacle(wallHit.solid, wDmg, wallHit.point);
+      this.effects.spawnHitSpark(wallHit.point, 0x22ff99, 10);
+    }
   }
 
   _executeMeleeSlash(fighter, hand, def, isHeavy, allFighters, aimAssistEnabled = false) {
-    // 両手スコーピオンの無限フルアタック連打のみ微量エネルギー消費で均衡化（片手は0ENG維持）
+    // 両手スコーピオンの無限フルアタック連打は消費2.5ENG＆枯渇時のクールダウン延長で均衡化（片手は0ENG維持）
+    let dualScorpionLowEnergy = false;
     if (
       def.id === 'scorpion' &&
       fighter.getActiveTriggerId('main') === 'scorpion' &&
       fighter.getActiveTriggerId('sub') === 'scorpion'
     ) {
-      if (fighter.hasEnergy(1.5)) {
-        fighter.consumeEnergy(1.5);
+      if (fighter.hasEnergy(2.5)) {
+        fighter.consumeEnergy(2.5);
       } else {
-        fighter.cooldowns[hand] = Math.max(fighter.cooldowns[hand], 0.42);
+        dualScorpionLowEnergy = true;
       }
     }
 
@@ -493,7 +488,11 @@ export class TriggerSystem {
     const baseDmg = isHeavy ? def.heavyDamage : def.damage;
     const damage = baseDmg * fighter.derived.attackMult * fighter.damageScale;
 
-    fighter.cooldowns[hand] = (isHeavy ? def.heavyCooldown : def.cooldown) * trionCdMult;
+    let swingCd = (isHeavy ? def.heavyCooldown : def.cooldown) * trionCdMult;
+    if (dualScorpionLowEnergy) {
+      swingCd = Math.max(swingCd, 0.44);
+    }
+    fighter.cooldowns[hand] = swingCd;
     fighter.comboIndex[hand] = (fighter.comboIndex[hand] + 1) % 3;
     fighter.model.triggerSwing(hand);
 
@@ -583,15 +582,7 @@ export class TriggerSystem {
       });
     }
 
-    // 前方の障害物への斬撃ダメージ（弧月・スコーピオン・レイガスト固有の対物補正）
-    const wallHit = this.physics.raycast(origin, aimDir, range);
-    if (wallHit && wallHit.solid && wallHit.solid.destructibleHp) {
-      const wDmg = damage * (def.wallDamageMult || 1.35);
-      this._damageObstacle(wallHit.solid, wDmg, wallHit.point);
-      this.effects.spawnHitSpark(wallHit.point, def.color, 6);
-    }
-
-    // 範囲内の敵への斬撃判定
+    // 範囲内の敵への斬撃判定（壁破壊より先に射線判定し、遮蔽物裏への貫通同時ヒットを防止）
     const minCos = Math.cos(((arcDeg * 0.5) * Math.PI) / 180);
     for (const enemy of allFighters) {
       if (!enemy.alive || enemy.team === fighter.team) continue;
@@ -630,9 +621,17 @@ export class TriggerSystem {
         enemy.velocity.z += kb.z * (isHeavy ? 8.5 : 4.2);
 
         if (fighter.isPlayer) {
-          this.events.emit('playerHit', { target: enemy, damage: res.applied, blocked: res.blocked, position: enemyPos });
+          this.events.emit('playerHit', { target: enemy, damage: res.applied, rawDamage: res.rawApplied ?? res.applied, blocked: res.blocked, position: enemyPos });
         }
       }
+    }
+
+    // 前方の障害物への斬撃ダメージ（敵の射線判定後に適用）
+    const wallHit = this.physics.raycast(origin, aimDir, range);
+    if (wallHit && wallHit.solid && wallHit.solid.destructibleHp) {
+      const wDmg = damage * (def.wallDamageMult || 1.35);
+      this._damageObstacle(wallHit.solid, wDmg, wallHit.point);
+      this.effects.spawnHitSpark(wallHit.point, def.color, 6);
     }
   }
 
@@ -715,7 +714,7 @@ export class TriggerSystem {
     if (fighter.charging[h.hand] && (h.released || !h.down)) {
       const ratio = Math.max(0.35, fighter.chargeProgress[h.hand]);
       const rawCount = def.explosive
-        ? Math.max(2, Math.round((2 + Math.floor(fighter.derived.bonusCubes / 2)) * ratio))
+        ? Math.max(3, Math.round((3 + Math.floor(fighter.derived.bonusCubes / 2)) * ratio))
         : Math.max(2, Math.round((def.baseCubes + fighter.derived.bonusCubes) * ratio));
       fighter.charging[h.hand] = false;
       fighter.chargeTime[h.hand] = 0;
@@ -835,6 +834,7 @@ export class TriggerSystem {
     let maxDist = wallHit ? wallHit.distance : def.range;
     let hitEnemy = null;
     let hitEnemyDist = maxDist;
+    let isHeadshot = false;
 
     for (const enemy of allFighters) {
       if (!enemy.alive || enemy.team === fighter.team) continue;
@@ -849,10 +849,15 @@ export class TriggerSystem {
       if (dx * dx + dz * dz <= r * r && closest.y >= enemy.position.y - 0.1 && closest.y <= enemy.position.y + 2.0) {
         hitEnemyDist = proj;
         hitEnemy = enemy;
+        // 頭部判定（ワンパンにならない1.35倍ボーナス・シールド非展開時）
+        isHeadshot = !enemy.shieldActive && closest.y >= enemy.position.y + 1.48 && dx * dx + dz * dz <= 0.42 * 0.42;
       }
     }
 
     let damage = def.damage * fighter.derived.attackMult * fighter.damageScale;
+    if (hitEnemy && isHeadshot) {
+      damage *= def.headshotMult || 1.35;
+    }
     // 近距離（10m未満）かつ非スコープ時は取り回し悪化による威力減衰
     if (hitEnemy && !scoped && def.closeRangePenaltyDist && hitEnemyDist < def.closeRangePenaltyDist) {
       damage *= def.closeRangeMult || 0.72;
@@ -860,6 +865,8 @@ export class TriggerSystem {
     let endPoint = muzzle.clone().addScaledVector(dir, maxDist);
 
     const beamColor = isLead ? 0x6d28d9 : def.color;
+    const shieldDmgBonus = def.shieldDamageMult ?? 0.88;
+    const pierceBonus = def.shieldPierceBonus ?? 0.24;
     if (hitEnemy) {
       endPoint = muzzle.clone().addScaledVector(dir, hitEnemyDist);
       if (isLead) {
@@ -876,7 +883,7 @@ export class TriggerSystem {
         } else {
           const res = hitEnemy.applyLeadHit(stacks, fighter, this.effects, this.events);
           if (fighter.isPlayer && this.events) {
-            this.events.emit('playerHit', { target: hitEnemy, damage: res.applied, blocked: false, position: endPoint });
+            this.events.emit('playerHit', { target: hitEnemy, damage: res.applied, rawDamage: res.rawApplied ?? res.applied, blocked: false, position: endPoint });
           }
         }
       } else if (this.pvpCallbacks) {
@@ -885,16 +892,22 @@ export class TriggerSystem {
           attacker: fighter,
           rawDamage: damage,
           fromPos: muzzle,
-          extraPierce: def.shieldPierceBonus || 0.32,
-          shieldDamageBonus: 1.0,
+          extraPierce: pierceBonus,
+          shieldDamageBonus: shieldDmgBonus,
           hitPos: endPoint,
         });
-        this.effects.spawnHitSpark(endPoint, def.color, 12);
+        this.effects.spawnHitSpark(endPoint, isHeadshot ? 0xffffff : def.color, isHeadshot ? 16 : 12);
+        if (isHeadshot && fighter.isPlayer && this.events) {
+          this.events.emit('banner', { text: `🎯 HEADSHOT! (x${(def.headshotMult || 1.35).toFixed(2)})` });
+        }
       } else {
-        const res = hitEnemy.applyDamage(damage, fighter, muzzle, this.effects, this.events, def.shieldPierceBonus || 0.32);
-        this.effects.spawnHitSpark(endPoint, res.blocked ? 0x4deeea : def.color, 12);
+        const res = hitEnemy.applyDamage(damage, fighter, muzzle, this.effects, this.events, pierceBonus, shieldDmgBonus);
+        this.effects.spawnHitSpark(endPoint, res.blocked ? 0x4deeea : isHeadshot ? 0xffffff : def.color, isHeadshot ? 16 : 12);
         if (fighter.isPlayer && this.events) {
-          this.events.emit('playerHit', { target: hitEnemy, damage: res.applied, blocked: res.blocked, position: endPoint });
+          if (isHeadshot && !res.blocked) {
+            this.events.emit('banner', { text: `🎯 HEADSHOT! (${res.rawApplied ?? res.applied} DMG)` });
+          }
+          this.events.emit('playerHit', { target: hitEnemy, damage: res.applied, rawDamage: res.rawApplied ?? res.applied, blocked: res.blocked, position: endPoint });
         }
       }
     } else if (wallHit) {
@@ -945,7 +958,7 @@ export class TriggerSystem {
       if (fighter.isPlayer && this.events) {
         this.events.emit('banner', {
           text: fighter.chameleonActive
-            ? 'カメレオン：光学迷彩 起動（目視透明・レーダーには映る / 8.0ENG/s）'
+            ? `カメレオン：光学迷彩 起動（目視透明・レーダーには映る / ${def.drainPerSec.toFixed(1)}ENG/s）`
             : 'カメレオン：光学迷彩 解除',
         });
         this.events.emit('sfx', { type: 'modeToggle' });
@@ -967,7 +980,7 @@ export class TriggerSystem {
       const fwd = fighter.getForwardVector();
       const escudoMode = fighter.getEscudoMode(h.hand);
       const spawnPos = fighter.position.clone().addScaledVector(fwd, escudoMode.forwardDist || 2.7);
-      this._spawnEscudoWall(fighter.id, fighter.team, spawnPos, fighter.yaw, def, escudoMode.id);
+      this.deployables.spawnEscudoWall(fighter.id, fighter.team, spawnPos, fighter.yaw, def, escudoMode.id);
       if (this.pvpCallbacks) {
         this.pvpCallbacks.onAction({
           actorId: fighter.id,
@@ -997,7 +1010,7 @@ export class TriggerSystem {
 
       const fwd = fighter.getForwardVector();
       const centerPos = fighter.position.clone().addScaledVector(fwd, 2.0);
-      this._spawnSpiderZone(fighter.id, fighter.team, centerPos, def);
+      this.deployables.spawnSpiderZone(fighter.id, fighter.team, centerPos, def);
       if (this.pvpCallbacks) {
         this.pvpCallbacks.onAction({
           actorId: fighter.id,
@@ -1060,13 +1073,20 @@ export class TriggerSystem {
 
     if (def.id === 'senku') {
       if (fighter.cooldowns[h.hand] > 0) return;
+      const otherHand = h.hand === 'main' ? 'sub' : 'main';
+      if (fighter.getActiveTriggerId(otherHand) !== 'kogetsu') {
+        if (fighter.isPlayer && this.events) {
+          this.events.emit('banner', { text: '旋空は反対の手に「弧月」を起動して使用してください（弧月長押しで自動連動）' });
+        }
+        return;
+      }
       if (!fighter.hasEnergy(def.trionCost)) {
         if (fighter.isPlayer && this.events) {
           this.events.emit('banner', { text: `エネルギー不足！（旋空必要 ${def.trionCost} ENG）` });
         }
         return;
       }
-      this._executeSenku(fighter, h.hand, def, allFighters, false);
+      this._executeSenku(fighter, h.hand, def, allFighters, true);
       return;
     }
   }
@@ -1235,35 +1255,7 @@ export class TriggerSystem {
       }
     }
 
-    // 旋空弧月の広範囲一閃：斬撃扇形内の全障害物へ高い対物ダメージを与えて薙ぎ払う！
-    const senkuWallDmg = damage * (def.wallDamageMult || 2.5);
-    const senkuMinCos = Math.cos(((def.arcDeg * 0.55) * Math.PI) / 180);
-    const hitSolids = new Set();
-    const directWallHit = this.physics.raycast(origin, aimDir, def.range);
-    if (directWallHit && directWallHit.solid && directWallHit.solid.destructibleHp) {
-      hitSolids.add(directWallHit.solid);
-      this._damageObstacle(directWallHit.solid, senkuWallDmg, directWallHit.point);
-    }
-    for (let i = 0; i < this.physics.solids.length; i++) {
-      const solid = this.physics.solids[i];
-      if (!solid || solid.destroyed || !solid.destructibleHp || hitSolids.has(solid)) continue;
-      const cx = Math.max(solid.minX, Math.min(origin.x, solid.maxX));
-      const cy = Math.max(solid.minY, Math.min(origin.y, solid.maxY));
-      const cz = Math.max(solid.minZ, Math.min(origin.z, solid.maxZ));
-      const dx = cx - origin.x;
-      const dy = cy - origin.y;
-      const dz = cz - origin.z;
-      const dist = Math.hypot(dx, dy, dz);
-      if (dist > def.range || Math.abs(dy) > 3.6) continue;
-      const hLen = Math.hypot(dx, dz);
-      if (hLen > 0.05) {
-        const dot = (dx / hLen) * flatFwd.x + (dz / hLen) * flatFwd.z;
-        if (dot < senkuMinCos) continue;
-      }
-      hitSolids.add(solid);
-      this._damageObstacle(solid, senkuWallDmg, new THREE.Vector3(cx, cy, cz));
-    }
-
+    // 1. まず敵への射線判定＆ダメージ処理を行う（障害物破壊より先に判定し、壁・エスクード裏への1撃貫通キルを防止）
     const minCos = Math.cos(((def.arcDeg * 0.5) * Math.PI) / 180);
     for (const enemy of allFighters) {
       if (!enemy.alive || enemy.team === fighter.team) continue;
@@ -1298,9 +1290,38 @@ export class TriggerSystem {
         enemy.velocity.z += kb.z * 11;
 
         if (fighter.isPlayer && this.events) {
-          this.events.emit('playerHit', { target: enemy, damage: res.applied, blocked: res.blocked, position: enemyPos });
+          this.events.emit('playerHit', { target: enemy, damage: res.applied, rawDamage: res.rawApplied ?? res.applied, blocked: res.blocked, position: enemyPos });
         }
       }
+    }
+
+    // 2. 続いて旋空弧月の広範囲一閃：斬撃扇形内の全障害物へ高い対物ダメージを与えて薙ぎ払う
+    const senkuWallDmg = damage * (def.wallDamageMult || 2.5);
+    const senkuMinCos = Math.cos(((def.arcDeg * 0.55) * Math.PI) / 180);
+    const hitSolids = new Set();
+    const directWallHit = this.physics.raycast(origin, aimDir, def.range);
+    if (directWallHit && directWallHit.solid && directWallHit.solid.destructibleHp) {
+      hitSolids.add(directWallHit.solid);
+      this._damageObstacle(directWallHit.solid, senkuWallDmg, directWallHit.point);
+    }
+    for (let i = 0; i < this.physics.solids.length; i++) {
+      const solid = this.physics.solids[i];
+      if (!solid || solid.destroyed || !solid.destructibleHp || hitSolids.has(solid)) continue;
+      const cx = Math.max(solid.minX, Math.min(origin.x, solid.maxX));
+      const cy = Math.max(solid.minY, Math.min(origin.y, solid.maxY));
+      const cz = Math.max(solid.minZ, Math.min(origin.z, solid.maxZ));
+      const dx = cx - origin.x;
+      const dy = cy - origin.y;
+      const dz = cz - origin.z;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist > def.range || Math.abs(dy) > 3.6) continue;
+      const hLen = Math.hypot(dx, dz);
+      if (hLen > 0.05) {
+        const dot = (dx / hLen) * flatFwd.x + (dz / hLen) * flatFwd.z;
+        if (dot < senkuMinCos) continue;
+      }
+      hitSolids.add(solid);
+      this._damageObstacle(solid, senkuWallDmg, new THREE.Vector3(cx, cy, cz));
     }
   }
 
@@ -1347,7 +1368,7 @@ export class TriggerSystem {
       : def.damagePerCube *
         fighter.derived.attackMult *
         fighter.damageScale *
-        (def.explosive && isSalvo ? 0.62 : isSalvo ? 0.92 : 1.08);
+        (def.explosive && isSalvo ? 0.65 : isSalvo ? 0.92 : 1.08);
 
     const projSpeed = def.projectileSpeed * (isLead ? (lbDef.speedMult || 0.38) : 1.0);
     const projLife = def.projectileLifetime * (isLead ? 1.55 : 1.0);
@@ -1451,235 +1472,10 @@ export class TriggerSystem {
     return true;
   }
 
-  _spawnEscudoWall(ownerId, team, pos, yaw, def, modeId = 'vertical') {
-    const maxActive = def.maxActive || 2;
-    const owned = this.escudos.filter((e) => e.ownerId === ownerId && !e.solid.destroyed);
-    while (owned.length >= maxActive) {
-      const oldest = owned.shift();
-      this._removeEscudo(oldest);
-    }
-
-    const mode = (def.modes && def.modes.find((m) => m.id === modeId)) || (def.modes && def.modes[0]) || {
-      id: 'vertical',
-      tiltDeg: 0,
-      length: 2.85,
-      thickness: 0.56,
-    };
-
-    const w = 3.4;
-    const h = mode.length || 2.85;
-    const d = mode.thickness || 0.56;
-    const tiltRad = ((mode.tiltDeg || 0) * Math.PI) / 180;
-    const sink = tiltRad !== 0 ? 0.16 : 0;
-    const baseY = Math.max(0, pos.y);
-    const anchor = new THREE.Vector3(pos.x, baseY, pos.z);
-
-    // 任意の水平向き(yaw)＋垂直/斜め傾斜(tiltRad)のOBB姿勢を構築
-    const euler = new THREE.Euler(tiltRad, yaw, 0, 'YXZ');
-    const quat = new THREE.Quaternion().setFromEuler(euler);
-    const invQuat = quat.clone().invert();
-    const halfExtents = new THREE.Vector3(w * 0.5, h * 0.5, d * 0.5);
-    const center = new THREE.Vector3(0, h * 0.5 - sink, 0).applyQuaternion(quat).add(anchor);
-    const topWorld = new THREE.Vector3(0, h - sink, 0).applyQuaternion(quat).add(anchor);
-
-    // 回転OBBを包むワールドAABBを算出（広域判定・破壊時エフェクト中心に使用）
-    let minX = Infinity, maxX = -Infinity;
-    let minY = Infinity, maxY = -Infinity;
-    let minZ = Infinity, maxZ = -Infinity;
-    const corner = new THREE.Vector3();
-    for (const sx of [-1, 1]) {
-      for (const sy of [-1, 1]) {
-        for (const sz of [-1, 1]) {
-          corner.set(sx * halfExtents.x, sy * halfExtents.y, sz * halfExtents.z)
-            .applyQuaternion(quat)
-            .add(center);
-          if (corner.x < minX) minX = corner.x;
-          if (corner.x > maxX) maxX = corner.x;
-          if (corner.y < minY) minY = corner.y;
-          if (corner.y > maxY) maxY = corner.y;
-          if (corner.z < minZ) minZ = corner.z;
-          if (corner.z > maxZ) maxZ = corner.z;
-        }
-      }
-    }
-
-    const rootGroup = new THREE.Group();
-    rootGroup.position.copy(anchor);
-
-    const pivotGroup = new THREE.Group();
-    pivotGroup.quaternion.copy(quat);
-    pivotGroup.scale.set(1, 0.05, 1);
-
-    const slabGeo = new THREE.BoxGeometry(w, h, d);
-    const slabMat = new THREE.MeshStandardMaterial({
-      color: 0x0f2d4a,
-      emissive: new THREE.Color(0x1680b8),
-      emissiveIntensity: 0.45,
-      roughness: 0.35,
-      metalness: 0.55,
-    });
-    const slab = new THREE.Mesh(slabGeo, slabMat);
-    slab.position.set(0, h * 0.5 - sink, 0);
-    slab.castShadow = true;
-    slab.receiveShadow = true;
-    const edge = new THREE.LineSegments(
-      new THREE.EdgesGeometry(slabGeo),
-      new THREE.LineBasicMaterial({ color: 0x7ef0ff })
-    );
-    slab.add(edge);
-    pivotGroup.add(slab);
-
-    // エスクード頭上の3D耐久値バー（斜め展開時も水平で見やすく表示）
-    const hpBarGroup = new THREE.Group();
-    hpBarGroup.position.copy(topWorld).sub(anchor);
-    hpBarGroup.position.y += 0.32;
-    hpBarGroup.rotation.y = yaw;
-    const barBg = new THREE.Mesh(
-      new THREE.BoxGeometry(2.26, 0.16, 0.08),
-      new THREE.MeshBasicMaterial({ color: 0x050b16, transparent: true, opacity: 0.82 })
-    );
-    const hpBarFill = new THREE.Mesh(
-      new THREE.BoxGeometry(2.2, 0.11, 0.10),
-      new THREE.MeshBasicMaterial({ color: 0x38e8ff })
-    );
-    hpBarGroup.add(barBg, hpBarFill);
-    rootGroup.add(pivotGroup, hpBarGroup);
-
-    this.scene.add(rootGroup);
-
-    const wallHp = def.wallHp || 110;
-    const solid = {
-      isOBB: true,
-      center,
-      halfExtents,
-      quat,
-      invQuat,
-      minX,
-      maxX,
-      minY,
-      maxY,
-      minZ,
-      maxZ,
-      color: 0x38bdf8,
-      isEscudo: true,
-      escudoModeId: mode.id,
-      slabMat,
-      hpBarFill,
-      destructibleHp: wallHp,
-      maxHp: wallHp,
-      destroyed: false,
-      mesh: rootGroup,
-    };
-    this.physics.addSolid(solid);
-    this.escudos.push({
-      ownerId,
-      team,
-      solid,
-      mesh: rootGroup,
-      pivot: pivotGroup,
-      life: def.duration || 18,
-      riseT: 0,
-      baseY,
-      height: h,
-    });
-  }
-
-  _removeEscudo(entry) {
-    if (!entry) return;
-    entry.solid.destroyed = true;
-    if (entry.mesh) this.scene.remove(entry.mesh);
-    const idx = this.escudos.indexOf(entry);
-    if (idx >= 0) this.escudos.splice(idx, 1);
-  }
-
-  _spawnSpiderZone(ownerId, team, centerPos, def) {
-    const maxActive = def.maxActive || 3;
-    const owned = this.wireZones.filter((z) => z.ownerId === ownerId);
-    while (owned.length >= maxActive) {
-      const oldest = owned.shift();
-      this._removeWireZone(oldest);
-    }
-
-    const r = def.radius || 4.6;
-    const meshGroup = new THREE.Group();
-    meshGroup.position.set(centerPos.x, Math.max(0.05, centerPos.y), centerPos.z);
-
-    // 立体ワイヤー陣の張られた光線群（玉狛ワイヤー演出）
-    const wireMat = new THREE.LineBasicMaterial({
-      color: 0xd8b4fe,
-      transparent: true,
-      opacity: 0.78,
-    });
-    const pts = [];
-    for (let i = 0; i < 12; i++) {
-      const a1 = (i / 12) * Math.PI * 2;
-      const a2 = a1 + 1.85 + (i % 3) * 0.45;
-      const h1 = 0.25 + (i % 4) * 0.45;
-      const h2 = 0.35 + ((i + 2) % 4) * 0.45;
-      pts.push(
-        new THREE.Vector3(Math.cos(a1) * r, h1, Math.sin(a1) * r),
-        new THREE.Vector3(Math.cos(a2) * r, h2, Math.sin(a2) * r)
-      );
-    }
-    const lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
-    meshGroup.add(new THREE.LineSegments(lineGeo, wireMat));
-
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(r - 0.14, r, 28),
-      new THREE.MeshBasicMaterial({
-        color: 0xc084fc,
-        transparent: true,
-        opacity: 0.45,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      })
-    );
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.y = 0.04;
-    meshGroup.add(ring);
-    this.scene.add(meshGroup);
-
-    this.wireZones.push({
-      ownerId,
-      team,
-      center: centerPos.clone(),
-      radius: r,
-      life: def.duration || 20,
-      mesh: meshGroup,
-    });
-  }
-
-  _removeWireZone(zone) {
-    if (!zone) return;
-    if (zone.mesh) this.scene.remove(zone.mesh);
-    const idx = this.wireZones.indexOf(zone);
-    if (idx >= 0) this.wireZones.splice(idx, 1);
-  }
-
   /**
-   * エスクードのせり上がり＆寿命管理・スパイダーワイヤー陣の敵減速/味方加速を毎フレーム更新
+   * 設置型トリガー（エスクード・スパイダー）とスラスター突進の毎フレーム更新。
    */
   updateDeployables(dt, fighters) {
-    for (let i = this.escudos.length - 1; i >= 0; i--) {
-      const e = this.escudos[i];
-      if (e.solid.destroyed) {
-        this.escudos.splice(i, 1);
-        continue;
-      }
-      e.riseT = Math.min(1, e.riseT + dt * 6.5);
-      const scaleY = 0.05 + 0.95 * (1 - Math.pow(1 - e.riseT, 3));
-      if (e.pivot) {
-        e.pivot.scale.set(1, scaleY, 1);
-      } else {
-        e.mesh.scale.set(1, scaleY, 1);
-        e.mesh.position.y = e.baseY + (e.height * scaleY) * 0.5;
-      }
-      e.life -= dt;
-      if (e.life <= 0) {
-        this._removeEscudo(e);
-      }
-    }
-
     for (const f of fighters) {
       f.wireSpeedMult = 1.0;
       // スラスター突進中の体当たり攻撃・壁破壊判定
@@ -1687,26 +1483,7 @@ export class TriggerSystem {
         this._updateThrusterAttack(f, fighters);
       }
     }
-    for (let i = this.wireZones.length - 1; i >= 0; i--) {
-      const z = this.wireZones[i];
-      z.life -= dt;
-      if (z.life <= 0) {
-        this._removeWireZone(z);
-        continue;
-      }
-      for (const f of fighters) {
-        if (!f.alive) continue;
-        const dx = f.position.x - z.center.x;
-        const dz = f.position.z - z.center.z;
-        if (dx * dx + dz * dz <= z.radius * z.radius && Math.abs(f.position.y - z.center.y) < 3.4) {
-          if (f.team === z.team) {
-            f.wireSpeedMult = Math.max(f.wireSpeedMult, 1.15);
-          } else {
-            f.wireSpeedMult = Math.min(f.wireSpeedMult, 0.60);
-          }
-        }
-      }
-    }
+    this.deployables.update(dt, fighters);
   }
 
   /**
@@ -1788,8 +1565,9 @@ export class TriggerSystem {
     if (!solid || solid.destroyed || !solid.destructibleHp || damage <= 0) return false;
     const sIdx = this.physics.solids.indexOf(solid);
     const collapsed = this.physics.damageSolid(solid, damage, this.scene, this.effects, hitPoint);
-    if (collapsed && this.events) {
-      this.events.emit('sfx', { type: 'shieldBreak' });
+    if (this.events) {
+      this.events.emit('obstacleHit', { damage: Math.round(damage), collapsed });
+      if (collapsed) this.events.emit('sfx', { type: 'shieldBreak' });
     }
     if (this.pvpCallbacks && sIdx >= 0) {
       this.pvpCallbacks.onWallDamage(sIdx, damage, solid);
@@ -1798,168 +1576,17 @@ export class TriggerSystem {
   }
 
   /**
-   * オンラインPvP用：他プレイヤー・リモートAIの攻撃・スキルエフェクトをローカル画面へ再現する
+   * オンラインPvP用：他プレイヤー・リモートAIの攻撃・スキルエフェクトをローカル画面へ再現する。
    */
   replayRemoteAction(action, fighters) {
-    if (!action || !action.kind) return;
-    if (action.kind === 'wall_damage') {
-      let solid = this.physics.solids[action.solidIndex];
-      if ((!solid || (action.solidId && solid.id !== action.solidId)) && action.solidId) {
-        solid = this.physics.solids.find((s) => s.id === action.solidId);
-      }
-      if (solid && !solid.destroyed) {
-        const collapsed = this.physics.syncSolidDamage(
-          solid,
-          Number(action.damage) || 0,
-          typeof action.hpAfter === 'number' ? action.hpAfter : undefined,
-          Boolean(action.destroyed),
-          this.scene,
-          this.effects
-        );
-        if (collapsed && this.events) {
-          this.events.emit('sfx', { type: 'shieldBreak' });
-        }
-      }
-      return;
-    }
-
-    const actor = fighters.find((f) => f.id === action.actorId);
-    if (!actor || !actor.alive) return;
-
-    if (action.kind === 'slash') {
-      actor.model.triggerSwing(action.hand || 'main');
-      const o = action.origin ? new THREE.Vector3(...action.origin) : actor.getCenterPosition();
-      this.effects.spawnSlashArc(o, action.yaw ?? actor.yaw, action.pitch ?? actor.pitch, action.range || 3.3, action.arcDeg || 112, action.color || 0x38d9ff, Boolean(action.isHeavy));
-      if (action.triggerId === 'scorpion') {
-        const fwd = new THREE.Vector3(-Math.sin(action.yaw ?? actor.yaw), 0, -Math.cos(action.yaw ?? actor.yaw));
-        this.effects.spawnHitSpark(o.clone().addScaledVector(fwd, 1.3), 0x22ff99, 6);
-      }
-      return;
-    }
-
-    if (action.kind === 'senku') {
-      actor.model.triggerSwing(action.hand || 'main');
-      actor.model.triggerSenkuExtend();
-      const o = action.origin ? new THREE.Vector3(...action.origin) : actor.getCenterPosition();
-      this.effects.spawnSenkuSlash(o, action.yaw ?? actor.yaw, action.pitch ?? actor.pitch, action.range || 14.5, action.arcDeg || 76);
-      if (this.events) this.events.emit('sfx', { type: 'slash', isHeavy: true, isSenku: true });
-      return;
-    }
-
-    if (action.kind === 'mantis') {
-      actor.model.triggerSwing('main');
-      actor.model.triggerSwing('sub');
-      actor.model.triggerMantisExtend();
-      const o = action.origin ? new THREE.Vector3(...action.origin) : actor.getCenterPosition();
-      this.effects.spawnMantisWhip(
-        o,
-        action.yaw ?? actor.yaw,
-        action.pitch ?? actor.pitch,
-        action.range || 9.5,
-        action.arcDeg || 108,
-        action.swingSign || 1
-      );
-      if (this.events) this.events.emit('sfx', { type: 'slash', isHeavy: true, isSenku: true });
-      return;
-    }
-
-    if (action.kind === 'sniper') {
-      actor.model.triggerRecoil(action.hand || 'main');
-      if (action.muzzle && action.endPoint) {
-        const m = new THREE.Vector3(...action.muzzle);
-        const e = new THREE.Vector3(...action.endPoint);
-        this.effects.spawnMuzzleFlash(m, action.color || 0xf43f5e, 1.5);
-        this.effects.spawnSniperBeam(m, e, action.color || 0xf43f5e);
-        this.effects.spawnHitSpark(e, action.color || 0xf43f5e, 8);
-      }
-      if (this.events) this.events.emit('sfx', { type: 'shoot', triggerId: 'ibis' });
-      return;
-    }
-
-    if (action.kind === 'grasshopper') {
-      const p = action.pos ? new THREE.Vector3(...action.pos) : actor.position.clone();
-      this.effects.spawnGrasshopperPad(p);
-      return;
-    }
-
-    if (action.kind === 'thruster') {
-      actor.model.triggerThrusterFlame((action.duration || 0.28) + 0.12);
-      if (action.pos && action.dir) {
-        this.effects.spawnThrusterJet(new THREE.Vector3(...action.pos), new THREE.Vector3(...action.dir));
-      }
-      return;
-    }
-
-    if (action.kind === 'step') {
-      if (action.pos) {
-        this.effects.spawnStepBurst(new THREE.Vector3(...action.pos), actor.team);
-        this.effects.spawnAfterimage(actor.position, actor.yaw, actor.team, false);
-      }
-      return;
-    }
-
-    if (action.kind === 'escudo' && action.pos) {
-      this._spawnEscudoWall(
-        actor.id,
-        actor.team,
-        new THREE.Vector3(...action.pos),
-        action.yaw ?? actor.yaw,
-        getTriggerDef('escudo'),
-        action.modeId || 'vertical'
-      );
-      return;
-    }
-
-    if (action.kind === 'spider' && action.pos) {
-      this._spawnSpiderZone(actor.id, actor.team, new THREE.Vector3(...action.pos), getTriggerDef('spider'));
-      return;
-    }
-
-    if (action.kind === 'lead_hit' && action.targetId) {
-      const target = fighters.find((f) => f.id === action.targetId);
-      if (target && target.alive) {
-        target.applyLeadHit(action.stacks || 1, actor, this.effects, this.events);
-      }
-      return;
-    }
-
-    if (action.kind === 'shoot' && Array.isArray(action.shots)) {
-      actor.model.triggerRecoil(action.hand || 'main');
-      if (action.baseOrigin) {
-        this.effects.spawnMuzzleFlash(
-          new THREE.Vector3(...action.baseOrigin),
-          action.color || 0x38d9ff,
-          action.explosive ? 1.35 : 0.95
-        );
-      }
-      const target = action.targetId ? fighters.find((f) => f.id === action.targetId) : null;
-      const curveTarget = Array.isArray(action.curveTargetPos) ? new THREE.Vector3(...action.curveTargetPos) : null;
-      for (const s of action.shots) {
-        if (!s.o || !s.d) continue;
-        this._acquireProjectile({
-          owner: actor,
-          triggerId: action.triggerId || 'asteroid',
-          origin: new THREE.Vector3(...s.o),
-          direction: new THREE.Vector3(...s.d),
-          speed: action.speed || 48,
-          damage: 0,
-          lifetime: action.lifetime || 2.2,
-          homing: Boolean(action.homing),
-          target,
-          turnRate: action.turnRate || 3.2,
-          curved: Boolean(action.curved),
-          curvePattern: action.curvePattern || 'curve_right',
-          curveStrength: typeof action.curveStrength === 'number' ? action.curveStrength : 1.0,
-          curveTargetPos: curveTarget,
-          explosive: Boolean(action.explosive),
-          blastRadius: action.blastRadius || 0,
-          isLeadBullet: Boolean(action.isLeadBullet),
-          leadStacks: action.leadStacks || 1,
-          color: action.color || 0x38d9ff,
-          isVisualOnly: true,
-        });
-      }
-    }
+    replayRemoteTriggerAction(action, fighters, {
+      scene: this.scene,
+      physics: this.physics,
+      effects: this.effects,
+      events: this.events,
+      deployables: this.deployables,
+      spawnProjectile: (opts) => this._acquireProjectile(opts),
+    });
   }
 
   updateProjectiles(dt, fighters) {
