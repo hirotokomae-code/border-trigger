@@ -41,6 +41,9 @@
         </div>
         <div class="header-meta">
           <span id="net-status-pill" class="net-status-pill">● CONNECTING...</span>
+          <button type="button" id="btn-open-record" class="btn-record" title="通算戦績・ランク昇格・トリガー別勝率を確認">
+            🏅 <span id="header-rank-label">C級 訓練生 · 0pt</span>
+          </button>
           <button type="button" id="btn-toggle-sound" class="btn-sound">🔊 音声 ON</button>
           <button type="button" id="btn-open-manual" class="btn-manual">? 説明書・操作ガイド</button>
           <span class="badge badge-cyan">3D TPS TACTICAL ARENA</span>
@@ -604,6 +607,7 @@
       <div class="result-subtitle" id="result-subtitle">相手部隊の全機ベイルアウトを確認</div>
 
       <div class="result-stats-grid" id="result-stats-grid"></div>
+      <div class="result-rank-card hidden" id="result-rank-card"></div>
       <div class="result-roster" id="result-roster"></div>
 
       <div class="result-actions">
@@ -660,6 +664,32 @@
 
       <nav id="trigger-picker-tabs" class="picker-tabs"></nav>
       <div id="trigger-picker-grid" class="picker-grid"></div>
+    </div>
+  </section>
+
+  <!-- =========================================================
+       BORDER CAREER RECORD MODAL (戦績・ランク昇格・トリガー別データ)
+       ========================================================= -->
+  <section id="record-modal" class="screen-overlay hidden" aria-modal="true" role="dialog">
+    <div class="record-shell">
+      <header class="manual-header">
+        <div>
+          <div class="brand-tag">BORDER DEFENSE AGENCY // AGENT CAREER RECORD</div>
+          <h2>ボーダー戦績・ランク昇格・戦型データ</h2>
+        </div>
+        <div class="picker-header-actions">
+          <button type="button" id="btn-reset-record" class="btn-secondary picker-clear-btn">戦績を初期化</button>
+          <button type="button" id="btn-close-record" class="btn-close-manual" aria-label="閉じる">✕ 閉じる</button>
+        </div>
+      </header>
+
+      <nav class="manual-tabs" id="record-tabs">
+        <button type="button" class="manual-tab active" data-record-tab="overview">01. ランク＆通算戦績</button>
+        <button type="button" class="manual-tab" data-record-tab="triggers">02. トリガー別戦型データ</button>
+        <button type="button" class="manual-tab" data-record-tab="history">03. 戦闘履歴（最新12戦）</button>
+      </nav>
+
+      <div id="record-body" class="record-body"></div>
     </div>
   </section>
 
