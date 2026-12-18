@@ -6,6 +6,7 @@ import { SetupUI } from './ui/SetupUI.js';
 import { LobbyUI } from './ui/LobbyUI.js';
 import { BattleHUD } from './ui/BattleHUD.js';
 import { ResultUI } from './ui/ResultUI.js';
+import { TrainingUI } from './ui/TrainingUI.js';
 import { TouchControlsUI } from './ui/TouchControlsUI.js';
 
 /**
@@ -33,6 +34,12 @@ function bootstrap() {
     weatherId: cfg.weatherId || 'clear',
     difficultyId: cfg.difficultyId,
     cpuPresetId: cfg.cpuPresetId || 'random',
+    cpuLoadout: cfg.cpuLoadout
+      ? {
+          main: [...cfg.cpuLoadout.main],
+          sub: [...cfg.cpuLoadout.sub],
+        }
+      : null,
   });
 
   const resultUI = new ResultUI(
@@ -71,6 +78,7 @@ function bootstrap() {
   });
 
   let lobbyUI = null;
+  let trainingUI = null;
 
   const setupUI = new SetupUI(
     (config) => {
@@ -79,17 +87,64 @@ function bootstrap() {
       setupUI.hide();
       resultUI.hide();
       engine.startMatch(cloneMatchConfig(lastMatchConfig));
+      if (config.modeId === 'training' && trainingUI) {
+        trainingUI.show(lastMatchConfig.loadout, {
+          infiniteTrion: engine.trainingInfiniteTrion,
+          dummyMode: engine.trainingDummyMode,
+        });
+      } else if (trainingUI) {
+        trainingUI.hide();
+      }
     },
     (changedConfig) => {
       if (lobbyUI) lobbyUI.syncProfileIfInLobby(changedConfig);
     }
   );
 
+  trainingUI = new TrainingUI({
+    events,
+    onToggleInfiniteTrion: (enabled) => engine.setTrainingInfiniteTrion(enabled),
+    onChangeDummyMode: (mode) => engine.setTrainingDummyMode(mode),
+    onResetArena: () => engine.resetTrainingArena(),
+    onUpdateLoadout: (nextLoadout) => {
+      engine.updateTrainingPlayerLoadout(nextLoadout);
+      setupUI.updateLoadoutOnly(nextLoadout);
+      if (lastMatchConfig) {
+        lastMatchConfig.loadout = {
+          main: [...nextLoadout.main],
+          sub: [...nextLoadout.sub],
+        };
+      }
+    },
+    onExitTraining: () => {
+      trainingUI.hide();
+      engine.returnToMenu();
+      if (lastMatchConfig) setupUI.applyConfig(lastMatchConfig);
+      setupUI.show();
+    },
+    openTriggerPicker: (opts) => setupUI.openCustomTriggerPicker(opts),
+    onModalStateChange: (isOpen, resumePointer = false) => {
+      if (engine.mode !== 'playing' || !engine.isTraining) return;
+      engine.paused = isOpen;
+      if (!isOpen && resumePointer) {
+        input.requestPointerLock();
+      }
+    },
+  });
+
+  events.on('training:distance', ({ dist, label }) => {
+    trainingUI?.updateDistance(dist, label);
+  });
+  events.on('training:ended', () => {
+    trainingUI?.hide();
+  });
+
   lobbyUI = new LobbyUI(
     net,
     events,
     () => setupUI.getConfig(),
-    (build) => setupUI.applyBuildPreset(build)
+    (build) => setupUI.applyBuildPreset(build),
+    (opts) => setupUI.openCustomTriggerPicker(opts)
   );
 
   // オンラインPvP試合開始イベントで即座に出撃
@@ -98,6 +153,7 @@ function bootstrap() {
     setupUI.hide();
     resultUI.hide();
     lobbyUI.hideAllModals();
+    trainingUI?.hide();
     engine.startPvPMatch(matchPayload, net);
   });
 
@@ -126,9 +182,15 @@ function bootstrap() {
     }
   });
 
-  // Pointer Lock 解除時の一時停止メニュー連携（タッチモード時は無効化）
+  // Pointer Lock 解除時の一時停止メニュー連携（タッチモード時・トレーニング編成/メニュー操作時は除外）
   input.onLockChange = (locked) => {
     if (engine.mode === 'playing' && !input.touchMode) {
+      if (locked && trainingUI) {
+        trainingUI.cursorUnlockedForMenu = false;
+      }
+      if (!locked && trainingUI && (trainingUI.loadoutModalOpen || trainingUI.cursorUnlockedForMenu)) {
+        return;
+      }
       engine.setPaused(!locked);
     }
   };
@@ -138,6 +200,10 @@ function bootstrap() {
     const manualEl = document.getElementById('manual-modal');
     if (manualEl && !manualEl.classList.contains('hidden')) {
       manualEl.classList.add('hidden');
+      return;
+    }
+    if (trainingUI && trainingUI.loadoutModalOpen) {
+      trainingUI.closeLoadoutModal(true);
       return;
     }
     if (engine.mode === 'playing') {
