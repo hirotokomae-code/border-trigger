@@ -195,8 +195,8 @@ export class NetworkManager {
   }
 
   // ---- Room & Matchmaking API ----
-  createRoom({ name, format, mapId, weatherId, stats, loadout }) {
-    return this.send({ type: 'create_room', name, format, mapId, weatherId, stats, loadout });
+  createRoom({ name, format, mapId, weatherId, cpuDifficulty, cpuPreset, cpuLoadout, stats, loadout }) {
+    return this.send({ type: 'create_room', name, format, mapId, weatherId, cpuDifficulty, cpuPreset, cpuLoadout, stats, loadout });
   }
 
   joinRoom({ roomId, name, stats, loadout }) {
@@ -236,6 +236,10 @@ export class NetworkManager {
 
   setWeather(weatherId) {
     return this.send({ type: 'set_weather', weatherId });
+  }
+
+  updateRoomSettings(settings) {
+    return this.send({ type: 'update_room_settings', ...settings });
   }
 
   setReady(ready) {
